@@ -51,6 +51,7 @@ reject_outliers tags what it did, so cell_count_rows / render_cell_counts / save
 the per-sample cell counts at every stage.
 """
 import re
+import textwrap
 import zlib
 import numpy as np
 import pandas as pd
@@ -60,6 +61,7 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.text import Text
 from matplotlib.transforms import blended_transform_factory
 from pathlib import Path
 
@@ -1246,19 +1248,44 @@ def _run_separators(ax, keys, label_fn=None) -> None:
     # long rotated tick labels reach below the default label row; push the bold labels below them
     max_tick = max((len(t.get_text()) for t in ax.get_xticklabels()), default=0)
     y_lab = -0.30 - (0.12 if max_tick > 20 else 0.0)
+    # width of one box position in inches -> how many bold 9 pt characters fit under a run
+    fig_w = ax.figure.get_figwidth() * ax.get_position().width
+    per_pos_in = fig_w / max(n, 1)
     prev, start = object(), 0
     for i, k in enumerate(list(keys) + [object()]):
         if i == n or k != prev:
             if i > 0 and start < n:
                 mid = (start + i - 1) / 2
                 lab = label_fn(prev) if label_fn else str(prev)
-                if i - start <= 2:      # narrow run: stack "a | b" so neighbours don't collide
+                # wrap to the run's width so neighbouring labels never collide: first at " | ",
+                # then at spaces
+                max_chars = max(6, int((i - start) * per_pos_in * 72 / (9 * 0.62)))
+                if max(len(s) for s in lab.split("\n")) > max_chars:
                     lab = lab.replace(" | ", "\n")
+                lab = "\n".join(w for line in lab.split("\n")
+                                for w in (textwrap.wrap(line, max_chars) or [""]))
                 ax.text(mid, y_lab, lab, ha="center", va="top", transform=trans,
                         fontsize=9, fontweight="bold")
                 if i < n:
                     ax.axvline(i - 0.5, color="black", lw=1.2, alpha=0.8, zorder=1)
             start, prev = i, k
+
+
+# Slide-legible sizing (see SLIDE_MIN_PT): per-sample tick labels and the small "n=" counts are
+# FS_TICK / FS_N points, and figures grow per sample only as much as those labels need, so a figure
+# with ~24 samples still fits a 16:9 slide at ~0.9x instead of shrinking to ~0.6x.
+FS_TICK = 9
+FS_N = 8
+BOX_W_IN = 0.55        # figure width per box
+RIDGE_ROW_IN = 0.30    # figure height per ridge row
+
+
+def box_figsize(n, min_w=5.0, h=5.5):
+    return (max(min_w, n * BOX_W_IN + 1.8), h)
+
+
+def ridge_figsize(n, w=9.0, min_h=3.0):
+    return (w, max(min_h, n * RIDGE_ROW_IN + 1.6))
 
 
 def draw_ridge(ax, arrays, labels, colors, xlabel, overlap: float = 1.7) -> None:
@@ -1277,14 +1304,15 @@ def draw_ridge(ax, arrays, labels, colors, xlabel, overlap: float = 1.7) -> None
         ax.fill_between(bins, base, base + stair, step="post", color=c, alpha=0.6, zorder=n - i)
         ax.step(bins, base + stair, where="post", color="black", lw=0.8, zorder=n - i)
     ax.set_yticks([n - 1 - i for i in range(n)])
-    ax.set_yticklabels(labels, fontsize=7)
+    # rows are RIDGE_ROW_IN apart: one line per label (multi-line values would overlap neighbours)
+    ax.set_yticklabels([" ".join(str(s).split()) for s in labels], fontsize=FS_TICK)
     ax.set_xlabel(xlabel)
     # n per row, just outside the right edge of the axes (level with the row's baseline) so it
     # can never cover a ridge; an outside-right legend is pushed past these labels.
     trans = blended_transform_factory(ax.transAxes, ax.transData)
     for i, vals in enumerate(arrays):
         ax.text(1.01, n - 1 - i, f"n={len(vals)}", transform=trans, ha="left", va="bottom",
-                fontsize=6.5, color=_N_COLOR, clip_on=False)
+                fontsize=FS_N, color=_N_COLOR, clip_on=False)
     ax._right_margin = 0.07
 
 
@@ -1315,11 +1343,11 @@ def draw_boxes(ax, arrays, labels, colors, ylabel, sep_keys=None, sep_label_fn=N
         for i, vals in enumerate(arrays):
             if len(vals):
                 ax.text(i, np.max(vals) + pad, f"n={len(vals)}", ha="center", va="bottom",
-                        fontsize=6.5, color=_N_COLOR)
+                        fontsize=FS_N, color=_N_COLOR)
         y0, y1 = ax.get_ylim()
         ax.set_ylim(y0, max(y1, hi + pad * 6))
     ax.set_xticks(range(n))
-    ax.set_xticklabels(labels, fontsize=7, rotation=45, ha="right")
+    ax.set_xticklabels(labels, fontsize=FS_TICK, rotation=45, ha="right")
     if sep_keys is not None:
         _run_separators(ax, sep_keys, sep_label_fn)
     ax.set_xlim(-0.5, n - 0.5)
@@ -1391,12 +1419,12 @@ def draw_scatter_marginal(fig, subplot_spec, x, y, color, xlabel, ylabel, title,
 
     plt.setp(ax_xh.get_xticklabels(), visible=False)
     plt.setp(ax_yh.get_yticklabels(), visible=False)
-    ax_xh.tick_params(bottom=False, labelsize=6)
-    ax_yh.tick_params(left=False, labelsize=6)
-    ax_xh.set_title(title, fontsize=8)
-    ax_sc.set_xlabel(xlabel, fontsize=7)
-    ax_sc.set_ylabel(ylabel, fontsize=7)
-    ax_sc.tick_params(labelsize=6)
+    ax_xh.tick_params(bottom=False, labelsize=FS_N)
+    ax_yh.tick_params(left=False, labelsize=FS_N)
+    ax_xh.set_title(title, fontsize=10)
+    ax_sc.set_xlabel(xlabel, fontsize=FS_TICK)
+    ax_sc.set_ylabel(ylabel, fontsize=FS_TICK)
+    ax_sc.tick_params(labelsize=FS_N)
 
 
 # Backward-compatible private aliases (older code referenced the underscore names).
@@ -1410,10 +1438,65 @@ def _slug(value) -> str:
     return re.sub(r"[^0-9a-zA-Z]+", "-", str(value).strip().lower()).strip("-") or "na"
 
 
+def _grid_pages(items, ncols, max_rows=None):
+    """Split a grid's panels into pages of at most `max_rows` (default GRID_MAX_ROWS) rows of
+    `ncols`, so each page is a landscape figure that fits a slide. Returns (ncols_used, pages)."""
+    items = list(items)
+    nc = max(1, min(len(items), ncols))
+    per = nc * (max_rows or GRID_MAX_ROWS)
+    return nc, [items[i:i + per] for i in range(0, len(items), per)] or [[]]
+
+
+def _page_tag(k, n_pages) -> tuple:
+    """(filename suffix, title suffix) for page k (1-based) of n_pages; empty for a single page."""
+    return ("", "") if n_pages == 1 else (f"_p{k}of{n_pages}", f" (page {k}/{n_pages})")
+
+
+# save_pptx places every figure aspect-fit on a 13.33 x 7.5 in (16:9) slide. A figure's text is
+# legible there only if (font size in the PNG) x (slide scale) stays above SLIDE_MIN_PT, so _save
+# checks every figure against it and warns — e.g. a tall grid of many panels shrinks ~3x on a slide.
+SLIDE_W_IN, SLIDE_H_IN = 13.33, 7.5
+SLIDE_MIN_PT = 7.0
+# Multi-panel grids (scatter_by, facet, quantile_shift) are split into pages of at most
+# GRID_MAX_ROWS rows, so a page stays landscape and fits a slide near full size.
+GRID_MAX_ROWS = 2
+
+
+def slide_text_scale(fig):
+    """(scale, smallest_pt): how much `fig` (as saved with bbox_inches='tight') shrinks or grows
+    when save_pptx aspect-fits it onto a slide, and the smallest font size among its visible,
+    non-empty text (tick labels included) in the figure's own points."""
+    renderer = fig.canvas.get_renderer()
+    bb = fig.get_tightbbox(renderer)                 # inches
+    scale = min(SLIDE_W_IN / max(bb.width, 1e-6), SLIDE_H_IN / max(bb.height, 1e-6))
+    fig_px = bb.transformed(fig.dpi_scale_trans)
+    sizes = []
+    for t in fig.findobj(Text):
+        if not t.get_visible() or not t.get_text().strip():
+            continue
+        if t.axes is not None and not t.axes.get_visible():
+            continue
+        # tick labels outside the view limits are kept but never drawn
+        if not t.get_window_extent(renderer).overlaps(fig_px):
+            continue
+        sizes.append(t.get_fontsize())
+    return scale, (min(sizes) if sizes else None)
+
+
+def _check_legible(fig, name) -> None:
+    scale, small = slide_text_scale(fig)
+    if small is not None and small * scale < SLIDE_MIN_PT:
+        print(f"  WARNING: {name}: smallest text is {small:.0f} pt, ~{small * scale:.1f} pt on a "
+              f"slide (figure fitted at {scale:.2f}x) — below {SLIDE_MIN_PT:.0f} pt; split the "
+              f"figure (fewer panels / rows per figure), make it closer to 16:9, or raise its "
+              f"font sizes")
+
+
 def _save(fig, name: str, out_dir) -> None:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     _clear_legends(fig)
+    _check_legible(fig, name)
     fig.savefig(out_dir / name, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"  saved {out_dir.name}/{name}")
@@ -1458,7 +1541,7 @@ def plot_grouped(records, prop, ylabel, datatype, fig_dir, *, group_col, roles=N
         title = f"{datatype} {prop} — {value_label(group_col, v, roles)}"
         tag = f"{group_col}={_slug(v)}"
         if "ridge" in kinds:
-            fig, ax = plt.subplots(figsize=(8, max(3, len(sub) * 0.55)))
+            fig, ax = plt.subplots(figsize=ridge_figsize(len(sub), w=8))
             draw_ridge(ax, arrays, labels, [col] * len(sub), ylabel)
             ax.set_title(title)
             _save(fig, f"{datatype}_{prop}_ridge_{tag}.png", fig_dir)
@@ -1468,7 +1551,7 @@ def plot_grouped(records, prop, ylabel, datatype, fig_dir, *, group_col, roles=N
             # per-box tick only needs whatever annotation columns are still unaccounted for.
             box_exclude = {group_col, time_col} if time_col else {group_col}
             box_labels = [_leftover_label(r, roles, box_exclude) for r in sub]
-            fig, ax = plt.subplots(figsize=(max(5, len(sub) * 0.9), 5))
+            fig, ax = plt.subplots(figsize=box_figsize(len(sub)))
             draw_boxes(ax, arrays, box_labels, [col] * len(sub), ylabel,
                        sep_keys=times, sep_label_fn=_time_label if times else None)
             ax.set_title(title)
@@ -1540,7 +1623,7 @@ def compare_groups(records, prop, ylabel, datatype, fig_dir, *, group_col, roles
 
     title = f"{datatype} {prop} — by {group_col}"
     if "box" in kinds:
-        fig, ax = plt.subplots(figsize=(max(5, len(arrays) * 0.9), 5))
+        fig, ax = plt.subplots(figsize=box_figsize(len(arrays)))
         draw_boxes(ax, arrays, box_labels, cols, ylabel,
                    sep_keys=sep_keys, sep_label_fn=(lambda v: str(v)) if sep_keys else None)
         if stat_rows:
@@ -1556,7 +1639,7 @@ def compare_groups(records, prop, ylabel, datatype, fig_dir, *, group_col, roles
                      fontsize=10 if stat_rows else None)
         _save(fig, f"{datatype}_{prop}_box_by_{group_col}.png", fig_dir)
     if "ridge" in kinds:
-        fig, ax = plt.subplots(figsize=(9, max(3, len(arrays) * 0.55)))
+        fig, ax = plt.subplots(figsize=ridge_figsize(len(arrays)))
         draw_ridge(ax, arrays, labels, cols, ylabel)
         if handles:
             place_legend(ax, handles=handles)
@@ -1636,7 +1719,9 @@ def scatter_by(records, prop_x, prop_y, xlabel, ylabel, datatype, fig_dir, *, gr
     One figure per value of `group_col` (or a single figure if group_col is None). Panels colored
     by `color_col` (defaults to group_col). Pass records from load_ifxm_paired so x and y are
     row-aligned. All panels in a figure share one x and one y range, set to cover every panel's
-    points (nothing is clipped). Files: {datatype}_{prop_y}_vs_{prop_x}[_{group_col}={slug(value)}].png"""
+    points (nothing is clipped). More than GRID_MAX_ROWS rows of `ncols` panels are split into
+    pages (_p1of3, ...) that keep those shared limits, so every page fits a slide legibly.
+    Files: {datatype}_{prop_y}_vs_{prop_x}[_{group_col}={slug(value)}][_p<k>of<n>].png"""
     roles = roles or infer_roles(records)
     color_col = color_col or group_col
     colors = color_map_for(records, color_col, roles) if color_col else {}
@@ -1673,27 +1758,28 @@ def scatter_by(records, prop_x, prop_y, xlabel, ylabel, datatype, fig_dir, *, gr
             else [r for r, _ in sub]
         sub = [(r, xy_by_sample[r["sample"]]) for r in ordered_recs]
 
-        n = len(sub)
-        nc = min(n, ncols)
-        nrows = int(np.ceil(n / nc))
-        # One x and one y range per figure, spanning every panel's points: panels are directly
-        # comparable and no point is clipped.
+        # One x and one y range per group, spanning every panel's points (across all of its
+        # pages): panels are directly comparable and no point is clipped.
         xlim = _span_limits([x for _, (x, _y) in sub])
         ylim = _span_limits([y for _, (_x, y) in sub])
-        fig = plt.figure(figsize=(nc * 3.5, nrows * 3.5))
-        outer = gridspec.GridSpec(nrows, nc, figure=fig, hspace=0.55, wspace=0.45)
-        for idx, (r, (x, y)) in enumerate(sub):
-            ri, ci = divmod(idx, nc)
-            c = colors.get(rget(r, color_col), FALLBACK_COLOR) if color_col else FALLBACK_COLOR
-            draw_scatter_marginal(fig, outer[ri, ci], x, y, c, xlabel, ylabel,
-                                  _detail_label(r, roles, time_col), xlim=xlim, ylim=ylim)
-        for idx in range(n, nrows * nc):
-            ri, ci = divmod(idx, nc)
-            fig.add_subplot(outer[ri, ci]).axis("off")
         gsuffix = f"_{group_col}={_slug(gval)}" if group_col is not None else ""
         gtitle = f" — {value_label(group_col, gval, roles)}" if group_col is not None else ""
-        fig.suptitle(f"{datatype} {prop_y} vs {prop_x}{gtitle}", fontsize=11)
-        _save(fig, f"{datatype}_{prop_y}_vs_{prop_x}{gsuffix}.png", fig_dir)
+        nc, pages = _grid_pages(sub, ncols)
+        for k, page in enumerate(pages, 1):
+            nrows = int(np.ceil(len(page) / nc))
+            fig = plt.figure(figsize=(nc * 3.5, nrows * 3.5 + 0.5))
+            outer = gridspec.GridSpec(nrows, nc, figure=fig, hspace=0.6, wspace=0.5)
+            for idx, (r, (x, y)) in enumerate(page):
+                ri, ci = divmod(idx, nc)
+                c = colors.get(rget(r, color_col), FALLBACK_COLOR) if color_col else FALLBACK_COLOR
+                draw_scatter_marginal(fig, outer[ri, ci], x, y, c, xlabel, ylabel,
+                                      _detail_label(r, roles, time_col), xlim=xlim, ylim=ylim)
+            for idx in range(len(page), nrows * nc):
+                ri, ci = divmod(idx, nc)
+                fig.add_subplot(outer[ri, ci]).axis("off")
+            fsuf, tsuf = _page_tag(k, len(pages))
+            fig.suptitle(f"{datatype} {prop_y} vs {prop_x}{gtitle}{tsuf}", fontsize=12)
+            _save(fig, f"{datatype}_{prop_y}_vs_{prop_x}{gsuffix}{fsuf}.png", fig_dir)
 
 
 def _time_trend(t, y, trend, bins, window):
@@ -1765,32 +1851,34 @@ def props_vs_time(records, datatype, fig_dir, *, samples=None, props=("mass", "v
 def facet(records, prop, ylabel, datatype, fig_dir, *, facet_col, roles=None, inner="box",
           ncols=4, colors=None) -> None:
     """Compact grid: one panel per value of `facet_col` in a SINGLE figure (each panel pools that
-    value's cells into one inner box/ridge). File: {datatype}_{prop}_facet_{facet_col}.png"""
+    value's cells into one inner box/ridge). More than GRID_MAX_ROWS rows of `ncols` panels
+    continue on further pages. File: {datatype}_{prop}_facet_{facet_col}[_p<k>of<n>].png"""
     recs = _with_prop(records, prop)
     if not recs:
         return
     roles = roles or infer_roles(records)
     colors = colors or color_map_for(records, facet_col, roles)
     values = group_order(recs, facet_col, roles)
-    n = len(values)
-    if n == 0:
+    if not values:
         return
-    nc = min(n, ncols)
-    nrows = int(np.ceil(n / nc))
-    fig, axes = plt.subplots(nrows, nc, figsize=(nc * 3.2, nrows * 3.2), squeeze=False)
-    for idx, v in enumerate(values):
-        ax = axes[idx // nc][idx % nc]
-        arr = np.concatenate([r["props"][prop] for r in recs if rget(r, facet_col) == v])
-        c = colors.get(v, FALLBACK_COLOR)
-        if inner == "ridge":
-            draw_ridge(ax, [arr], [""], [c], ylabel)
-        else:
-            draw_boxes(ax, [arr], [""], [c], ylabel)
-        ax.set_title(value_label(facet_col, v, roles), fontsize=9)
-    for idx in range(n, nrows * nc):
-        axes[idx // nc][idx % nc].axis("off")
-    fig.suptitle(f"{datatype} {prop} — by {facet_col}", fontsize=11)
-    _save(fig, f"{datatype}_{prop}_facet_{facet_col}.png", fig_dir)
+    nc, pages = _grid_pages(values, ncols)
+    for k, page in enumerate(pages, 1):
+        nrows = int(np.ceil(len(page) / nc))
+        fig, axes = plt.subplots(nrows, nc, figsize=(nc * 3.2, nrows * 3.2 + 0.4), squeeze=False)
+        for idx, v in enumerate(page):
+            ax = axes[idx // nc][idx % nc]
+            arr = np.concatenate([r["props"][prop] for r in recs if rget(r, facet_col) == v])
+            c = colors.get(v, FALLBACK_COLOR)
+            if inner == "ridge":
+                draw_ridge(ax, [arr], [""], [c], ylabel)
+            else:
+                draw_boxes(ax, [arr], [""], [c], ylabel)
+            ax.set_title(value_label(facet_col, v, roles), fontsize=10)
+        for idx in range(len(page), nrows * nc):
+            axes[idx // nc][idx % nc].axis("off")
+        fsuf, tsuf = _page_tag(k, len(pages))
+        fig.suptitle(f"{datatype} {prop} — by {facet_col}{tsuf}", fontsize=12)
+        _save(fig, f"{datatype}_{prop}_facet_{facet_col}{fsuf}.png", fig_dir)
 
 
 def cross_groups(records, prop, ylabel, datatype, fig_dir, *, cols, roles=None,
@@ -1976,7 +2064,7 @@ def grid_heatmap(records, prop, label, datatype, fig_dir, *, cols, roles=None, a
         axr.set_yticks(range(len(repeated)),
                        [f"{_grid_tick(x_col, xv, roles)} | {_grid_tick(y_col, yv, roles)}"
                         for (xv, yv), _ in repeated])
-        axr.set_xticks(range(rep_arr.shape[1]), ticks, fontsize=7 if len(repeated) == 1 else None)
+        axr.set_xticks(range(rep_arr.shape[1]), ticks, fontsize=FS_TICK if len(repeated) == 1 else None)
         axr.set_xlabel("repeat, in run order")
         axr.set_title("Repeated controls (individually)", fontsize=10)
         fig.colorbar(im, ax=[ax, axr], label=label, fraction=0.04, pad=0.03)
@@ -2262,7 +2350,7 @@ def _annotate_stats(ax, at: dict) -> None:
     for x, row in at.items():
         txt = _stat_text(row)
         if txt:
-            ax.text(x, 0.985, txt, transform=trans, ha="center", va="top", fontsize=6.5,
+            ax.text(x, 0.985, txt, transform=trans, ha="center", va="top", fontsize=FS_N,
                     color="black" if txt != "ref" else _N_COLOR, linespacing=1.1)
 
 
@@ -2319,7 +2407,7 @@ def replicate_summary(records, prop, ylabel, datatype, fig_dir, *, group_col, ro
                         lw=1.2, zorder=5)
     ax.set_xticks(range(len(positions)))
     ax.set_xticklabels([f"{value_label(group_col, g, roles)} (n={len(rs)})"
-                        for _, g, rs in positions], fontsize=7, rotation=45, ha="right")
+                        for _, g, rs in positions], fontsize=FS_TICK, rotation=45, ha="right")
     ax.set_xlim(-0.5, len(positions) - 0.5)
     ax.set_ylabel(ylabel)
     if scols:
@@ -2367,7 +2455,7 @@ def fold_change(records, prop, ylabel, datatype, fig_dir, *, group_col, referenc
     trans = blended_transform_factory(ax.transAxes, ax.transData)
     for i, row in enumerate(rows):
         ax.text(1.02, n - 1 - i, f"δ={row['cliffs_delta']:+.2f}  {_fmt_p(row.get('p_adj'))}",
-                transform=trans, ha="left", va="center", fontsize=7.5, clip_on=False)
+                transform=trans, ha="left", va="center", fontsize=FS_N, clip_on=False)
     ax.set_xlabel(f"% change in median vs {value_label(group_col, ref, roles)} — {ylabel}")
     note = (f"\nno {ref} sample in: {', '.join(res['skipped'])}" if res["skipped"] else "")
     ax.set_title(f"{datatype} {prop} — vs {value_label(group_col, ref, roles)}, by {group_col}"
@@ -2382,7 +2470,8 @@ def quantile_shift(records, prop, ylabel, datatype, fig_dir, *, group_col, refer
     (10th..90th percentile; each = mean over samples of that sample's decile) with a 95%
     hierarchical-bootstrap band — one panel per stratum. A flat line = the whole distribution
     moved; a sloped line = only the low or high tail changed (e.g. only the large cells grew).
-    File: {datatype}_{prop}_qshift_by_{group_col}.png"""
+    More than GRID_MAX_ROWS rows of `ncols` panels continue on further pages (shared y range).
+    File: {datatype}_{prop}_qshift_by_{group_col}[_p<k>of<n>].png"""
     res = compare_to_reference(records, prop, group_col, reference, roles=roles, strata=strata,
                                n_boot=n_boot, seed=seed)
     rows = [r for r in res["rows"] if not r["is_ref"]]
@@ -2392,37 +2481,44 @@ def quantile_shift(records, prop, ylabel, datatype, fig_dir, *, group_col, refer
     colors = colors or color_map_for(records, group_col, roles)
     scols, ref = res["strata_cols"], res["reference"]
     panels = list(dict.fromkeys(r["stratum"] for r in rows))
-    nc = min(len(panels), ncols)
-    nr = int(np.ceil(len(panels) / nc))
-    fig, axes = plt.subplots(nr, nc, figsize=(nc * 3.8 + 1.5, nr * 3.3), squeeze=False,
-                             sharey=True)
     x = res["quantiles"] * 100
-    groups = []
-    for k, label in enumerate(panels):
-        ax = axes[k // nc][k % nc]
-        for row in (r for r in rows if r["stratum"] == label):
-            c = colors.get(row["group"], FALLBACK_COLOR)
-            ax.fill_between(x, row["_shift_lo"], row["_shift_hi"], color=c, alpha=0.18, lw=0)
-            ax.plot(x, row["_shift"], color=c, marker="o", ms=3.5, lw=1.6)
-            if row["group"] not in groups:
-                groups.append(row["group"])
-        ax.axhline(0, color=_N_COLOR, ls="--", lw=1, zorder=0)
-        ax.set_xticks([10, 30, 50, 70, 90])
-        if scols:
-            ax.set_title(label, fontsize=9)
-        if k % nc == 0:
-            ax.set_ylabel(f"Δ vs {value_label(group_col, ref, roles)}\n{ylabel}", fontsize=8)
-        if k // nc == nr - 1:
-            ax.set_xlabel("Percentile")
-    for k in range(len(panels), nr * nc):
-        axes[k // nc][k % nc].axis("off")
-    handles = [Line2D([], [], color=colors.get(g, FALLBACK_COLOR), marker="o",
-                      label=value_label(group_col, g, roles)) for g in groups]
-    place_legend(axes[0][nc - 1], handles=handles)
-    fig.suptitle(f"{datatype} {prop} — decile shift vs {value_label(group_col, ref, roles)}, "
-                 f"by {group_col} (band = 95% hierarchical bootstrap CI)", fontsize=10)
-    fig.tight_layout()
-    _save(fig, f"{datatype}_{prop}_qshift_by_{group_col}.png", fig_dir)
+    # one y range across every page (sharey only spans one figure)
+    ylim = _span_limits([np.concatenate([r["_shift_lo"], r["_shift_hi"], r["_shift"]])
+                         for r in rows], pad=0.06)
+    nc, pages = _grid_pages(panels, ncols)
+    for pk, page in enumerate(pages, 1):
+        nr = int(np.ceil(len(page) / nc))
+        fig, axes = plt.subplots(nr, nc, figsize=(nc * 3.8 + 1.5, nr * 3.3 + 0.4), squeeze=False,
+                                 sharey=True)
+        groups = []
+        for k, label in enumerate(page):
+            ax = axes[k // nc][k % nc]
+            for row in (r for r in rows if r["stratum"] == label):
+                c = colors.get(row["group"], FALLBACK_COLOR)
+                ax.fill_between(x, row["_shift_lo"], row["_shift_hi"], color=c, alpha=0.18, lw=0)
+                ax.plot(x, row["_shift"], color=c, marker="o", ms=3.5, lw=1.6)
+                if row["group"] not in groups:
+                    groups.append(row["group"])
+            ax.axhline(0, color=_N_COLOR, ls="--", lw=1, zorder=0)
+            ax.set_xticks([10, 30, 50, 70, 90])
+            if ylim:
+                ax.set_ylim(ylim)
+            if scols:
+                ax.set_title(label, fontsize=10)
+            if k % nc == 0:
+                ax.set_ylabel(f"Δ vs {value_label(group_col, ref, roles)}\n{ylabel}", fontsize=9)
+            if k // nc == nr - 1 or k + nc >= len(page):
+                ax.set_xlabel("Percentile")
+        for k in range(len(page), nr * nc):
+            axes[k // nc][k % nc].axis("off")
+        handles = [Line2D([], [], color=colors.get(g, FALLBACK_COLOR), marker="o",
+                          label=value_label(group_col, g, roles)) for g in groups]
+        place_legend(axes[0][nc - 1], handles=handles)
+        fsuf, tsuf = _page_tag(pk, len(pages))
+        fig.suptitle(f"{datatype} {prop} — decile shift vs {value_label(group_col, ref, roles)}, "
+                     f"by {group_col} (band = 95% hierarchical bootstrap CI){tsuf}", fontsize=11)
+        fig.tight_layout()
+        _save(fig, f"{datatype}_{prop}_qshift_by_{group_col}{fsuf}.png", fig_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -2485,7 +2581,7 @@ def render_cell_counts(records, title="Cells per sample") -> str:
 # the driver runs qc_report by default into its own fig dir and deck (<exp>_qc_fig/ ->
 # <exp>_qc.pptx), beside the main and props-vs-time decks.
 # ---------------------------------------------------------------------------
-def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=40) -> None:
+def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=16) -> None:
     """Waterfall of cells per sample: before gating (grey), after gating (blue), after outlier
     rejection (orange; the smallest per-prop count) — the cell_count_rows numbers as bars, with the
     fraction kept at the right. Samples keeping < `low_frac` of their cells are flagged in red.
@@ -2497,7 +2593,9 @@ def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=40) -> 
     _, _, caption = _count_table(rows)
     multi = {s for s in (r["sample"] for r in rows)
              if sum(1 for q in rows if q["sample"] == s) > 1}
-    chunks = [rows[i:i + max_rows] for i in range(0, len(rows), max_rows)]
+    # split evenly (24 rows at max_rows=16 -> 12 + 12, not 16 + 8) so every page stays legible
+    per = int(np.ceil(len(rows) / int(np.ceil(len(rows) / max_rows))))
+    chunks = [rows[i:i + per] for i in range(0, len(rows), per)]
     xmax = max(max(r["ungated"] or 0, r["gated"]) for r in rows) or 1
     for k, chunk in enumerate(chunks, 1):
         n = len(chunk)
@@ -2519,11 +2617,11 @@ def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=40) -> 
             bad = np.isfinite(frac) and frac < low_frac
             flagged.append(bad)
             ax.text(xmax * 1.01, yi, f"{frac:.0%} kept" if np.isfinite(frac) else "",
-                    va="center", fontsize=7, color="#D55E00" if bad else "black",
+                    va="center", fontsize=FS_TICK, color="#D55E00" if bad else "black",
                     fontweight="bold" if bad else "normal")
         ax.set_yticks(y)
         ax.set_yticklabels([f"{r['sample']}" + (f" [{r['block']}]" if r["sample"] in multi else "")
-                            for r in chunk], fontsize=7)
+                            for r in chunk], fontsize=FS_TICK)
         for lab, bad in zip(ax.get_yticklabels(), flagged):
             if bad:
                 lab.set_color("#D55E00")
@@ -2576,7 +2674,7 @@ def qc_drift(records, datatype, fig_dir, *, props=None, prop_labels=None, roles=
                           if v is not None) or "all samples"
 
     fig, axes = plt.subplots(len(present), 1, figsize=(max(8, 0.3 * len(recs) + 4),
-                                                       2.9 * len(present)),
+                                                       2.0 * len(present) + 0.6),
                              sharex=True, squeeze=False)
     for ax, p in zip(axes[:, 0], present):
         med = np.full(len(recs), np.nan)
@@ -2604,11 +2702,11 @@ def qc_drift(records, datatype, fig_dir, *, props=None, prop_labels=None, roles=
                 lab += f"; {slope / np.mean(med[ix]) * 100:+.2f}%/step"
             ax.plot(xs[ix], med[ix], color=c, lw=1.4, zorder=3, label=lab)
         ax.set_ylabel(f"median {labels.get(p, p)}", fontsize=8)
-        place_legend(ax, fontsize=7)
+        place_legend(ax, fontsize=FS_N)
     ax = axes[-1, 0]
     if not order_col and len(recs) <= 80:
         ax.set_xticks(xs)
-        ax.set_xticklabels([str(r["sample"]) for r in recs], rotation=90, fontsize=6)
+        ax.set_xticklabels([str(r["sample"]) for r in recs], rotation=90, fontsize=FS_N)
     ax.set_xlabel(xlabel)
     note = "" if repeated else " — no repeated conditions, nothing to connect"
     axes[0, 0].set_title(f"{datatype} per-sample median ± IQR in acquisition order; repeated "
@@ -2645,7 +2743,7 @@ def qc_pair_confidence(paired_records, datatype, fig_dir, *, prop_labels=None) -
                 labs.append(str(r["sample"]))
         if not arrs:
             continue
-        fig, ax = plt.subplots(figsize=(8, max(3, len(arrs) * 0.45)))
+        fig, ax = plt.subplots(figsize=ridge_figsize(len(arrs), w=8))
         draw_ridge(ax, arrs, labs, ["#0072B2"] * len(arrs), m)
         ax.set_title(f"{datatype} pairing QC — {m} per sample (plotted cells)")
         _save(fig, f"{datatype}_qc_{m}_ridge.png", fig_dir)
@@ -3129,36 +3227,29 @@ def _add_count_slides(prs, layout, label, records) -> int:
     return len(chunks)
 
 
-def save_pptx(fig_dir, out_path, count_tables=None) -> None:
-    """Compile every PNG in fig_dir into a 16:9 deck, one image per slide (centered, aspect-fit).
-    Grid heatmaps (*_heatmap_*.png) come first, before every other figure; the rest follow in
-    filename order. The deck name should start with the analysis dir's date (e.g. '2026-09-22_<exp>_figures.pptx')
-    — a warning is printed if it doesn't. No PNGs (or no fig_dir) -> no deck is written.
+# plot_grouped's per-group detail figures ({datatype}_{prop}_{ridge|box}_{col}={value}.png): one
+# figure per value of the grouping column. save_pptx(breakout_out=...) moves them into their own
+# deck so the main deck keeps only the all-sample figures (per-group scatters stay in the main deck).
+_BREAKOUT_RE = re.compile(r"_(ridge|box)_(?!by_).*=")
 
-    count_tables: optional {label: records} (e.g. {"iFXM": ifxm, "Coulter": coulter}, the records
-    that fed the ridge / box plots, after any reject_outliers). Each becomes a table slide at the
-    START of the deck — a row per sample: cells before gating, after gating, and after outlier
-    rejection per prop (more than 15 samples continue on extra slides)."""
+
+def is_breakout(png_name) -> bool:
+    """True for plot_grouped's per-group detail figures (see _BREAKOUT_RE)."""
+    return bool(_BREAKOUT_RE.search(Path(png_name).name))
+
+
+def _write_deck(pngs, out_path, count_tables=None) -> int:
     from PIL import Image as PILImage
     from pptx import Presentation
     from pptx.util import Inches, Emu
 
-    fig_dir, out_path = Path(fig_dir), Path(out_path)
-    if not any(fig_dir.glob("*.png")):
-        print(f"  no figures in {fig_dir.name} — {out_path.name} not written")
-        return
-    if not re.match(r"\d{4}-?\d{2}-?\d{2}", out_path.name):
-        print(f"  WARNING: {out_path.name} has no date prefix — set EXP_NAME to the full analysis "
-              f"dir name (e.g. '2026-09-22_<exp>')")
     prs = Presentation()
-    slide_w, slide_h = Inches(13.33), Inches(7.5)
+    slide_w, slide_h = Inches(SLIDE_W_IN), Inches(SLIDE_H_IN)
     prs.slide_width, prs.slide_height = slide_w, slide_h
     blank_layout = prs.slide_layouts[6]
 
     n_tables = sum(_add_count_slides(prs, blank_layout, label, recs)
                    for label, recs in (count_tables or {}).items() if recs)
-    # Grid heatmaps lead the figure slides (right after the count tables); the rest stay alphabetical.
-    pngs = sorted(fig_dir.glob("*.png"), key=lambda p: ("_heatmap_" not in p.name, p.name))
     for png in pngs:
         img_w, img_h = PILImage.open(png).size
         if img_w / img_h > slide_w / slide_h:
@@ -3171,5 +3262,41 @@ def save_pptx(fig_dir, out_path, count_tables=None) -> None:
         slide.shapes.add_picture(str(png), left=left, top=top, width=w, height=h)
 
     prs.save(str(out_path))
-    print(f"  saved {out_path.name} ({n_tables + len(pngs)} slides"
+    print(f"  saved {Path(out_path).name} ({n_tables + len(pngs)} slides"
           + (f", {n_tables} cell-count table" if n_tables else "") + ")")
+    return n_tables + len(pngs)
+
+
+def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None) -> None:
+    """Compile every PNG in fig_dir into a 16:9 deck, one image per slide (centered, aspect-fit).
+    Grid heatmaps (*_heatmap_*.png) come first, before every other figure; the rest follow in
+    filename order. The deck name should start with the analysis dir's date (e.g. '2026-09-22_<exp>_figures.pptx')
+    — a warning is printed if it doesn't. No PNGs (or no fig_dir) -> no deck is written.
+
+    breakout_out: optional path of a second deck (e.g. '<exp>_breakouts.pptx') that takes
+    plot_grouped's per-group detail figures (is_breakout: {datatype}_{prop}_{ridge|box}_{col}=
+    {value}.png), so out_path keeps only the all-sample figures. None = everything in out_path.
+
+    count_tables: optional {label: records} (e.g. {"iFXM": ifxm, "Coulter": coulter}, the records
+    that fed the ridge / box plots, after any reject_outliers). Each becomes a table slide at the
+    START of the deck — a row per sample: cells before gating, after gating, and after outlier
+    rejection per prop (more than 15 samples continue on extra slides)."""
+    fig_dir, out_path = Path(fig_dir), Path(out_path)
+    if not any(fig_dir.glob("*.png")):
+        print(f"  no figures in {fig_dir.name} — {out_path.name} not written")
+        return
+    for p in (out_path, breakout_out):
+        if p is not None and not re.match(r"\d{4}-?\d{2}-?\d{2}", Path(p).name):
+            print(f"  WARNING: {Path(p).name} has no date prefix — set EXP_NAME to the full "
+                  f"analysis dir name (e.g. '2026-09-22_<exp>')")
+    # Grid heatmaps lead the figure slides (right after the count tables); the rest stay alphabetical.
+    pngs = sorted(fig_dir.glob("*.png"), key=lambda p: ("_heatmap_" not in p.name, p.name))
+    if breakout_out is not None:
+        breakouts = [p for p in pngs if is_breakout(p.name)]
+        pngs = [p for p in pngs if not is_breakout(p.name)]
+    _write_deck(pngs, out_path, count_tables)
+    if breakout_out is not None:
+        if breakouts:
+            _write_deck(breakouts, breakout_out)
+        else:
+            print(f"  no per-group detail figures — {Path(breakout_out).name} not written")

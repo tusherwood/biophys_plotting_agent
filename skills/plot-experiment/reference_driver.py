@@ -39,6 +39,9 @@ COULTER_DIR  = Path(r"C:\path\to\<...>_coulter_sample_annotation")   # Coulter (
 OUT_ROOT = COMPILED_DIR.parent if COMPILED_DIR else COULTER_DIR.parent
 FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_fig"
 PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_figures.pptx"
+# plot_grouped's per-group detail figures ({prop}_{ridge|box}_{col}={value}.png) go to their own
+# deck so the main deck keeps only the all-sample figures (+ per-group scatters).
+BREAKOUT_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_breakouts.pptx"
 # Default second deck: per-sample per-cell props vs run time (drift within each run), kept in its
 # own fig dir so it doesn't mix into the main deck. iFXM paired samples only.
 TIME_FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_vs_time_fig"
@@ -205,7 +208,7 @@ def main() -> None:
     count_tables = {label: recs for label, recs in (("iFXM", ifxm), ("Coulter", coulter)) if recs}
     for label, recs in count_tables.items():
         print(tk.render_cell_counts(recs, title=f"Cells per sample — {label}"))
-    tk.save_pptx(FIG_DIR, PPTX_OUT, count_tables=count_tables)
+    tk.save_pptx(FIG_DIR, PPTX_OUT, count_tables=count_tables, breakout_out=BREAKOUT_PPTX_OUT)
 
     # --- Default second deck: per-cell mass/vol/density vs run time, one slide per sample ---
     # Every paired sample; trend 'binned_median' (bins=) | 'rolling_mean' | 'rolling_median'

@@ -294,7 +294,9 @@ A conda env spec is bundled at `${CLAUDE_PLUGIN_ROOT}/environment.yaml`
 Run the driver. It writes PNGs to `<exp>_fig/` (see the naming grid in `data_schema.md`:
 `{datatype}_{metric}_{plottype}_{col}={value}.png`, `..._by_{col}.png`,
 `{datatype}_{propY}_vs_{propX}[_{col}={value}].png`, `{datatype}_{prop}_heatmap_{colX}-x-{colY}.png`,
-plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name), and — for iFXM with paired
+plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name) holding the all-sample
+figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (see "Breakouts
+deck" below), and — for iFXM with paired
 samples — the per-sample `{datatype}_{props}_vs_time_{sample}.png` figures in `<exp>_vs_time_fig/`
 compiled into `<exp>_props_vs_time.pptx`, the QC figures in `<exp>_qc_fig/` compiled into
 `<exp>_qc.pptx`, the stats tables in `<exp>_fig/stats/` (when `REFERENCES` is set), and (iFXM)
@@ -320,11 +322,39 @@ with `tk._save(fig, name, FIG_DIR)`** — never a bare `ax.legend(loc="best")` +
 `fig.savefig(...)`, since `"best"` does not reliably avoid boxes, fills or scatter clouds. If you
 must use `fig.savefig` directly, call `tk.place_legend(ax)` immediately before it.
 
+**Breakouts deck (default — keeps the main deck lean):** `plot_grouped` makes one ridge and one
+box figure per value of each grouping column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`).
+`save_pptx(FIG_DIR, PPTX_OUT, ..., breakout_out=BREAKOUT_PPTX_OUT)` (in the template) puts those
+into `<exp>_breakouts.pptx`; `<exp>_figures.pptx` keeps the count tables and every all-sample
+figure (heatmaps, comparisons, crosses, timecourses, statistics) **and the per-group scatters**
+(`scatter_by(..., group_col=...)` stay in the main deck). The figures all stay in `FIG_DIR`; only
+the decks are split (`tk.is_breakout(name)` is the rule). Keep this split in every driver.
+
+**Slide legibility (automatic — every figure must be readable on its slide):** `save_pptx` fits
+each PNG onto a 13.33 × 7.5 in (16:9) slide, so a tall or very wide figure shrinks and its text
+with it. `tk._save` measures each figure before writing it (`tk.slide_text_scale`: the fit scale
+and the smallest visible font) and prints `WARNING: <name>: smallest text is X pt, ~Y pt on a
+slide` when the text lands below `tk.SLIDE_MIN_PT` (7 pt). Built in so this doesn't happen:
+  - per-sample tick labels are `tk.FS_TICK` (9 pt) and `n=` counts `tk.FS_N` (8 pt);
+  - box / ridge figures grow per sample only by `tk.BOX_W_IN` / `tk.RIDGE_ROW_IN`
+    (`tk.box_figsize(n)` / `tk.ridge_figsize(n)`), so ~24 samples still fit at ~0.9×; ridge row
+    labels are flattened to one line, and bold group labels under boxes wrap to their group's width;
+  - multi-panel grids (`scatter_by` — incl. the QC confidence scatters — `facet`,
+    `quantile_shift`) are split into pages of at most `tk.GRID_MAX_ROWS` (2) rows of `ncols`
+    panels (`..._p1of3.png`, ...), each a landscape figure; pages of one figure share axis limits;
+  - the QC cell-count chart splits evenly into pages of ≤ 16 samples.
+Treat the legibility warning as a bug, like the legend warning: split the figure (fewer panels /
+samples per figure), make it closer to 16:9, or raise its font sizes, and re-run. In hand-rolled
+figures use `tk.FS_TICK` / `tk.FS_N`, `tk.box_figsize` / `tk.ridge_figsize` and `tk._grid_pages`,
+and save with `tk._save` so the check runs.
+
 ### 5. Show & hand off
 **Look at the figures before handing off** (open the PNGs) and confirm no legend overlaps a plot
 feature — if one does (e.g. a hand-rolled legend, or the printed `WARNING: legend overlaps plotted
 features at every position tried`), fix it (shrink/trim the legend, enlarge the figure, or route it
-through `tk.place_legend`) and re-run rather than shipping it.
+through `tk.place_legend`) and re-run rather than shipping it. Likewise check the run printed no
+`WARNING: ... on a slide` legibility warnings (see "Slide legibility"), and look at the densest
+figures (many-sample comparisons, grids) at slide size: no text colliding with its neighbours.
 
 Surface the generated figures and the driver path. Tell the user they can fine-tune the driver
 directly in Claude Code (`ROLE_OVERRIDES`, which columns to group/compare/cross, palettes via

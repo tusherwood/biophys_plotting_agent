@@ -12,8 +12,9 @@ The plugin ships a skill, **`plot-experiment`**, that:
    scatters, and per-cell property-vs-property scatters (e.g. volume vs mass / density), plus
    replicate-aware statistics against a control you confirm (per-sample medians, % change with
    bootstrap CIs, decile shifts, effect sizes and p-values) — as a PowerPoint deck, with separate
-   decks for per-cell properties over run time and for QC (cell counts, acquisition drift,
-   pairing confidence),
+   decks for the per-group detail breakouts, for per-cell properties over run time and for QC
+   (cell counts, acquisition drift, pairing confidence); every figure is sized to stay legible
+   on its slide (dense grids are split into pages),
 4. writes a short `<exp>_analysis_notes.md` next to the deck describing the data structure and
    plotting choices.
 
