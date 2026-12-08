@@ -22,6 +22,10 @@ Three layers, low -> high:
                       -> join a per-cell table (sickle_annotations) and split samples by it.
   * qc_report (qc_cell_counts / qc_drift / qc_pair_confidence)
                       -> the separate QC deck.
+  * main_deck_records / pair_groups / dry_properties / dry_report
+                      -> runs paired across media (the workbook's 'pairing' sheet): h2o-only main
+                         figures, and population dry mass / volume / density / water content per
+                         h2o + d2o pair group in their own deck (dry_properties is PROVISIONAL).
   * build_plan / render_plan / autoplot
                       -> high-level: infer a plot plan from the roles, show it, execute it.
 
@@ -268,6 +272,29 @@ _CELL_ID = "cell_id"            # PAIRED block per-cell id -> 'pair_cell_id' (ke
 # PAIRED block pairing-confidence columns, carried row-aligned as record["qc"] for the QC deck
 # (qc_pair_confidence). Optional: a pair_ block without them just has no qc entry.
 _PAIR_QC = ("mass_confidence_score", "volume_confidence", "density_confidence")
+_PAIR_MEDIA = "media_density_g_per_mL"   # PAIRED block: the run's media density (g/mL)
+
+# Run pairing (biophys_helpers run_pairing.py): the workbook's optional 'pairing' sheet groups runs
+# of one biological sample measured in different fluids. The loaders copy it into each record's
+# meta as PAIR_GROUP_COL ('G01', ...; '' = not paired) and RUN_TYPE_COL ('h2o' / 'd2o' /
+# 'optiprep'; '' = none). Both are structural (never a plotting group).
+PAIRING_SHEET = "pairing"
+RUN_TYPE_COL = "run_type"
+PAIR_GROUP_COL = "pair_group"
+
+
+def _read_pairing(xls) -> dict | None:
+    """{sample_name: (group_id, run_type)} from the 'pairing' sheet, or None if there is none."""
+    if PAIRING_SHEET not in xls.sheet_names:
+        return None
+    df = pd.read_excel(xls, sheet_name=PAIRING_SHEET)
+    if "sample_name" not in df.columns:
+        return None
+    out = {}
+    for _, row in df.iterrows():
+        g, t = _clean_value(row.get("group_id")), _clean_value(row.get("run_type"))
+        out[str(row["sample_name"]).strip()] = (str(g), str(t).lower())
+    return out
 
 
 def _find_coulter_data_csv(d: Path, meta_path: Path) -> Path:
@@ -430,6 +457,7 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
         _require_col(meta, sample_col, "sample-name")
         skey = sheet_col if sheet_col in meta.columns else sample_col
         pregated = _upstream_gated(meta)
+        pairing = _read_pairing(xls)
         cache = {}
 
         for _, r in meta.iterrows():
@@ -457,6 +485,10 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
                 ix_hi = _gate_bound(r, ix_hi_c,  np.inf)
             sample = _get(r, sample_col, "")
             meta_bag = _build_meta(r, sample, normalizers)
+            if pairing is not None:
+                # run pairing (h2o / d2o / optiprep): '' when the sample isn't on the sheet
+                meta_bag[PAIR_GROUP_COL], meta_bag[RUN_TYPE_COL] = pairing.get(str(sample),
+                                                                               ("", ""))
 
             def _ungated(block, n_rows):
                 # Upstream-gated files record the pre-gate count; legacy files are gated here,
@@ -493,6 +525,12 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
                       for c in _PAIR_QC if c in pair.columns}
                 if qc:
                     src["qc"] = qc   # row-aligned pairing confidences (QC deck)
+                if _PAIR_MEDIA in pair.columns:
+                    # the run's media density (one value per run; a fallback fluid density
+                    # for pair_groups when the metadata has no category_mean_density)
+                    md = pd.to_numeric(pair[_PAIR_MEDIA], errors="coerce").to_numpy(float)
+                    if np.isfinite(md).any():
+                        src["media_density"] = float(np.nanmedian(md))
                 if paired:
                     t = _pair_time_h(_read_block(xls, xlsx, r[skey], "mass", cache), mass)
                     recs.append({"sample": sample, "props": props, "meta": meta_bag,
@@ -918,7 +956,10 @@ def split_by_cell_col(records, col, *, values=None) -> list:
 # ---------------------------------------------------------------------------
 # Role inference — classify each metadata column so plots can be chosen intelligently
 # ---------------------------------------------------------------------------
-DEFAULT_STRUCTURAL = {"sheet_name", "hdf5_key", "coulter_column", "calibration_factor"}
+DEFAULT_STRUCTURAL = {"sheet_name", "hdf5_key", "coulter_column", "calibration_factor",
+                      # run pairing (from the 'pairing' sheet) and the density category the
+                      # imaging was analysed in — bookkeeping, not experimental conditions
+                      "run_type", "pair_group", "density_category", "category_mean_density"}
 STRUCTURAL_PATTERNS = [re.compile(p) for p in (
     r"^has_",
     r"^gate_",                                 # gate_<attr>_lower / _upper (compile_experiment)
@@ -2544,6 +2585,543 @@ def quantile_shift(records, prop, ylabel, datatype, fig_dir, *, group_col, refer
 
 
 # ---------------------------------------------------------------------------
+# D2O-paired population-level dry properties. A pair group (the 'pairing' sheet, see
+# _read_pairing) holds runs of one biological sample in H2O and D2O media. Intracellular water
+# exchanges with the medium, so the two mean buoyant masses give the dry (non-water) mass, volume
+# and density of the population; with the H2O run's mean volume, its water content. Inputs are
+# the records AFTER reject_outliers (CLAUDE.md "Cell selection rule"): each run's plotted cells.
+# ---------------------------------------------------------------------------
+DRY_PROPS = {"dry_mass": "Dry mass (pg)",
+             "dry_volume": "Dry volume (fL)",
+             "dry_density": "Dry density (g/mL)",
+             "water_fraction": "Water content (volume fraction)"}
+_DRY_TABLE_PROPS = (*DRY_PROPS, "total_volume")
+_DRY_DIFF_PROPS = {"water_fraction"}   # compared as a difference (percentage points), not a % change
+
+
+def has_run_pairing(records) -> bool:
+    """True when the records carry a run type from the workbook's 'pairing' sheet."""
+    return any(rget(r, RUN_TYPE_COL) for r in records)
+
+
+def main_deck_records(records, keep=("h2o",)) -> list:
+    """The records for the main / breakout / QC-drift figures: runs whose run type is in `keep`
+    (default h2o) plus runs with no run type (unpaired, or no 'pairing' sheet at all). D2O and
+    optiprep buoyant masses are measured in a denser fluid, so they never share axes with H2O ones;
+    those runs feed pair_groups / dry_report instead. Apply the same call to both iFXM record sets."""
+    return [r for r in records if (rget(r, RUN_TYPE_COL) or "h2o") in keep]
+
+
+def dry_properties(mb_h2o, mb_d2o, rho_h2o, rho_d2o, vol_total) -> dict:
+    """PROVISIONAL — the two-fluid water-exchange model, pending the user's calculation doc; every
+    dry-property number comes from this one function, so replace its body to change the method.
+
+    Inputs (scalars or equal-shape arrays, e.g. bootstrap draws): population mean buoyant mass in
+    H2O and in D2O media (pg), the two media densities (g/mL), the H2O run's mean cell volume (fL).
+    With intracellular water replaced by the medium, a cell's buoyant mass in fluid f is
+    m_b,f = V_dry * (rho_dry - rho_f), so
+        V_dry   = (m_b,h2o - m_b,d2o) / (rho_d2o - rho_h2o)                      fL (pg / g/mL)
+        rho_dry = (m_b,h2o * rho_d2o - m_b,d2o * rho_h2o) / (m_b,h2o - m_b,d2o)  g/mL
+        m_dry   = V_dry * rho_dry                                               pg
+        water_fraction = 1 - V_dry / V_total     (water volume / total cell volume)
+    Returns {dry_mass, dry_volume, dry_density, water_fraction, total_volume} (NaN where the
+    buoyant masses don't decrease from H2O to D2O)."""
+    mh, md = np.asarray(mb_h2o, float), np.asarray(mb_d2o, float)
+    vt = np.asarray(vol_total, float)
+    dmb = mh - md
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ok = dmb > 0
+        v_dry = np.where(ok, dmb / (rho_d2o - rho_h2o), np.nan)
+        rho_dry = np.where(ok, (mh * rho_d2o - md * rho_h2o) / dmb, np.nan)
+        water = 1 - v_dry / vt
+    return {"dry_mass": v_dry * rho_dry, "dry_volume": v_dry, "dry_density": rho_dry,
+            "water_fraction": water, "total_volume": vt + np.zeros_like(v_dry)}
+
+
+def _boot_means(arrays, n_boot, rng) -> list:
+    """Bootstrap means of one run's cells; the arrays (same length, row-aligned) share one
+    resampling index per draw, so a cell's mass and volume are drawn together."""
+    n = arrays[0].size
+    out = [np.empty(n_boot) for _ in arrays]
+    chunk = max(1, min(n_boot, 2_000_000 // max(n, 1)))
+    for s0 in range(0, n_boot, chunk):
+        k = min(chunk, n_boot - s0)
+        idx = rng.integers(0, n, (k, n))
+        for o, a in zip(out, arrays):
+            o[s0:s0 + k] = a[idx].mean(axis=1)
+    return out
+
+
+def _fluid_density(r, overrides):
+    """(density g/mL, source) of one run's medium: FLUID_DENSITY by sample name, then by run type,
+    then the metadata's category_mean_density, then the pair_ block's media density."""
+    ov = overrides or {}
+    t = rget(r, RUN_TYPE_COL)
+    if r["sample"] in ov:
+        return float(ov[r["sample"]]), "FLUID_DENSITY[sample]"
+    if t in ov:
+        return float(ov[t]), f"FLUID_DENSITY[{t}]"
+    for v, src in ((rget(r, "category_mean_density"), "category_mean_density"),
+                   (r.get("media_density"), "pair_media_density_g_per_mL")):
+        try:
+            if v is not None and np.isfinite(float(v)):
+                return float(v), src
+        except (TypeError, ValueError):
+            pass
+    return None, None
+
+
+def pair_groups(records, *, fluid_density=None, n_boot=2000, seed=0) -> list:
+    """One record per H2O + D2O pair group, with its population-level dry properties.
+
+    `records`: load_ifxm records AFTER reject_outliers, every run (not main_deck_records). Each
+    group needs exactly one h2o and one d2o run; others (optiprep-only, a missing fluid) are
+    skipped with a note — an optiprep run in a group is ignored. Per group: mean buoyant mass of
+    each run's `mass` cells and mean volume of the h2o run's `vol` cells, the two fluid densities
+    (_fluid_density; `fluid_density` = the driver's FLUID_DENSITY, {run_type or sample: g/mL}),
+    then dry_properties. 95% CIs: `n_boot` bootstrap draws resampling cells within each run (an
+    imaged h2o run's mass and volume together).
+
+    Each group record: sample = group id, meta = the h2o run's meta (so every grouping /
+    strata / role helper works on groups), props = {} (no cells), dry = {prop: value},
+    dry_boot = {prop: draws}, inputs / inputs_boot (means, densities and their sources, cell
+    counts), runs = {'h2o': sample, 'd2o': sample}, run_records = [h2o, d2o] records (for the
+    cell-count table). Raises if a run has no fluid density or D2O is not denser than H2O."""
+    by = {}
+    for r in records:
+        g, t = rget(r, PAIR_GROUP_COL), rget(r, RUN_TYPE_COL)
+        if g and t:
+            by.setdefault(str(g), {}).setdefault(t, []).append(r)
+    out, skipped = [], []
+    for g in sorted(by):
+        runs = by[g]
+        if len(runs.get("h2o", [])) != 1 or len(runs.get("d2o", [])) != 1:
+            have = ", ".join(f"{t} x{len(v)}" for t, v in runs.items())
+            skipped.append(f"{g}: needs one h2o and one d2o run (has {have})")
+            continue
+        h, d = runs["h2o"][0], runs["d2o"][0]
+        mh = np.asarray(h["props"].get("mass", _EMPTY), float)
+        md = np.asarray(d["props"].get("mass", _EMPTY), float)
+        vh = np.asarray(h["props"].get("vol", _EMPTY), float)
+        if mh.size < 2 or md.size < 2:
+            skipped.append(f"{g}: fewer than 2 mass cells in {h['sample'] if mh.size < 2 else d['sample']}")
+            continue
+        rho = {}
+        for t, r in (("h2o", h), ("d2o", d)):
+            v, src = _fluid_density(r, fluid_density)
+            if v is None:
+                raise ValueError(
+                    f"pair_groups: no fluid density for the {t} run {r['sample']!r} (group {g}): "
+                    f"its category_mean_density is blank and it has no pair_media_density_g_per_mL. "
+                    f"Set FLUID_DENSITY in the driver, e.g. {{'{t}': <g/mL>}} or "
+                    f"{{'{r['sample']}': <g/mL>}}.")
+            rho[t] = (v, src)
+        if rho["d2o"][0] <= rho["h2o"][0]:
+            raise ValueError(f"pair_groups: group {g}: the d2o medium ({rho['d2o'][0]:.4f} g/mL, "
+                             f"{rho['d2o'][1]}) is not denser than the h2o medium "
+                             f"({rho['h2o'][0]:.4f} g/mL, {rho['h2o'][1]})")
+        rng = np.random.default_rng([seed, zlib.crc32(g.encode())])
+        if vh.size == mh.size and h.get("row_aligned"):
+            bmh, bvh = _boot_means([mh, vh], n_boot, rng)
+        else:
+            (bmh,) = _boot_means([mh], n_boot, rng)
+            bvh = (_boot_means([vh], n_boot, rng)[0] if vh.size >= 2
+                   else np.full(n_boot, np.nan))
+        (bmd,) = _boot_means([md], n_boot, rng)
+        mean_v = float(vh.mean()) if vh.size else np.nan
+        (rh, sh), (rd, sd) = rho["h2o"], rho["d2o"]
+        point = dry_properties(mh.mean(), md.mean(), rh, rd, mean_v)
+        if not mh.mean() > md.mean():
+            print(f"  WARNING pair_groups {g}: mean buoyant mass in d2o ({md.mean():.2f} pg) is not "
+                  f"below h2o ({mh.mean():.2f} pg) — dry properties are NaN")
+        out.append({
+            "sample": g, "meta": {**h["meta"], PAIR_GROUP_COL: g}, "props": {},
+            "runs": {"h2o": h["sample"], "d2o": d["sample"]}, "run_records": [h, d],
+            "inputs": {"mean_bm_h2o_pg": float(mh.mean()), "mean_bm_d2o_pg": float(md.mean()),
+                       "mean_vol_h2o_fl": mean_v, "n_h2o_mass": mh.size, "n_h2o_vol": vh.size,
+                       "n_d2o_mass": md.size, "rho_h2o": rh, "rho_h2o_source": sh,
+                       "rho_d2o": rd, "rho_d2o_source": sd},
+            "inputs_boot": {"mean_bm_h2o_pg": bmh, "mean_bm_d2o_pg": bmd, "mean_vol_h2o_fl": bvh},
+            "dry": {k: float(v) for k, v in point.items()},
+            "dry_boot": dry_properties(bmh, bmd, rh, rd, bvh)})
+    print(f"  pair_groups: {len(out)} h2o+d2o group(s) with dry properties"
+          + (f"; skipped {len(skipped)}:" if skipped else ""))
+    for s in skipped:
+        print(f"    {s}")
+    return out
+
+
+def dry_table(groups) -> pd.DataFrame:
+    """One row per pair group: runs, annotations (meta_* columns), cell counts, the inputs
+    (mean buoyant masses, fluid densities and their sources, mean volume) and every dry property
+    with its 95% bootstrap CI (<prop>_lo / <prop>_hi)."""
+    rows = []
+    for g in groups:
+        row = {"pair_group": g["sample"], "h2o_sample": g["runs"]["h2o"],
+               "d2o_sample": g["runs"]["d2o"]}
+        row.update({c: v for c, v in g["meta"].items() if str(c).startswith("meta_")})
+        row.update(g["inputs"])
+        for p in _DRY_TABLE_PROPS:
+            row[p] = g["dry"][p]
+            b = np.asarray(g["dry_boot"][p], float)
+            ok = b[np.isfinite(b)]
+            row[f"{p}_lo"], row[f"{p}_hi"] = (np.percentile(ok, [2.5, 97.5]) if ok.size
+                                             else (np.nan, np.nan))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _dry_ci(g, prop):
+    b = np.asarray(g["dry_boot"][prop], float)
+    b = b[np.isfinite(b)]
+    return tuple(np.percentile(b, [2.5, 97.5])) if b.size else (np.nan, np.nan)
+
+
+def _dry_usable(groups, prop, col=None) -> list:
+    return [g for g in groups if np.isfinite(g["dry"].get(prop, np.nan))
+            and (col is None or rget(g, col) is not None)]
+
+
+def compare_dry(groups, prop, group_col, reference, *, roles=None, strata="auto", seed=0) -> dict:
+    """Compare a dry property between the values of `group_col` and the `reference` value, within
+    each stratum (as compare_to_reference). The unit of replication is the pair group. Per
+    position: mean of the groups' values; 95% CI from a hierarchical bootstrap (resample groups,
+    then take one of each group's cell-level bootstrap draws). Against the reference: % change in
+    the mean [CI] and the difference [CI], and Welch's t-test on the group values (logs when all
+    positive), BH-adjusted across the call. Returns {rows, strata_cols, reference, skipped}."""
+    recs = _dry_usable(groups, prop, group_col)
+    if not recs:
+        return {"rows": [], "strata_cols": [], "reference": reference, "skipped": []}
+    roles = roles or infer_roles(groups)
+    ref = _match_value(recs, group_col, reference)
+    scols = strata_cols(recs, group_col, roles) if strata == "auto" else list(strata or ())
+    rng = np.random.default_rng(seed)
+    by_key = {}
+    for key, gv, rs in _positions(recs, group_col, scols, roles, ref):
+        by_key.setdefault(key, []).append((gv, rs))
+    rows, skipped = [], []
+    for key, items in by_key.items():
+        label = _stratum_label(key, scols, roles)
+        if items[0][0] != ref:
+            skipped.append(label)
+            continue
+        summ = {}
+        for gv, rs in items:
+            stack = np.stack([np.asarray(r["dry_boot"][prop], float) for r in rs])   # (m, B)
+            m, B = stack.shape
+            pick = rng.integers(0, m, (B, m))
+            summ[gv] = dict(vals=np.array([r["dry"][prop] for r in rs]),
+                            boot=np.nanmean(stack[pick, np.arange(B)[:, None]], axis=1),
+                            names=[r["sample"] for r in rs])
+        R = summ[ref]
+        for gv, _ in items:
+            S = summ[gv]
+            lo, hi = np.nanpercentile(S["boot"], [2.5, 97.5])
+            row = {"prop": prop, "group_col": group_col, "stratum": label, "group": gv,
+                   "reference": ref, "is_ref": gv == ref, "n_groups": S["vals"].size,
+                   "mean": float(S["vals"].mean()), "ci_lo": lo, "ci_hi": hi,
+                   "sd_between_groups": float(np.std(S["vals"], ddof=1))
+                   if S["vals"].size > 1 else np.nan,
+                   "pair_groups": "; ".join(S["names"]), "_key": key}
+            if gv != ref:
+                ratio, diff = S["boot"] / R["boot"], S["boot"] - R["boot"]
+                p, test = _welch_p(S["vals"], R["vals"])
+                row.update({
+                    "pct_change": (S["vals"].mean() / R["vals"].mean() - 1) * 100,
+                    "pct_lo": (np.nanpercentile(ratio, 2.5) - 1) * 100,
+                    "pct_hi": (np.nanpercentile(ratio, 97.5) - 1) * 100,
+                    "diff": float(S["vals"].mean() - R["vals"].mean()),
+                    "diff_lo": np.nanpercentile(diff, 2.5),
+                    "diff_hi": np.nanpercentile(diff, 97.5),
+                    "p": p, "test": test.replace("per-sample medians", "pair-group values")
+                                        .replace("samples per side", "pair groups per side")})
+            rows.append(row)
+    cmp_rows = [r for r in rows if not r["is_ref"]]
+    for r, q in zip(cmp_rows, _bh([r["p"] for r in cmp_rows])):
+        r["p_adj"] = q
+    if skipped:
+        print(f"  compare_dry({prop}, {group_col}): no '{ref}' pair group in stratum "
+              f"{', '.join(skipped)} — not compared there")
+    return {"rows": rows, "strata_cols": scols, "reference": ref, "skipped": skipped}
+
+
+def dry_stats_table(result) -> pd.DataFrame:
+    """compare_dry output as a flat DataFrame."""
+    cols = ["prop", "group_col", "stratum", "group", "reference", "is_ref", "n_groups", "mean",
+            "ci_lo", "ci_hi", "sd_between_groups", "pct_change", "pct_lo", "pct_hi", "diff",
+            "diff_lo", "diff_hi", "p", "p_adj", "test", "pair_groups"]
+    return pd.DataFrame([{c: r.get(c) for c in cols} for r in result["rows"]], columns=cols)
+
+
+def _dry_effect(row, prop):
+    """(value, lo, hi, unit text) of a comparison: % change, or percentage points for
+    _DRY_DIFF_PROPS (fractions)."""
+    if prop in _DRY_DIFF_PROPS:
+        return row["diff"] * 100, row["diff_lo"] * 100, row["diff_hi"] * 100, " pp"
+    return row["pct_change"], row["pct_lo"], row["pct_hi"], "%"
+
+
+def _dry_stat_text(row, prop) -> str:
+    if row is None:
+        return ""
+    if row["is_ref"]:
+        return "ref"
+    v, lo, hi, u = _dry_effect(row, prop)
+    return f"{_pct(v)}{u}\n[{_pct(lo)}, {_pct(hi)}]\n{_fmt_p(row.get('p_adj'))}"
+
+
+def _dry_caption(prop, ref_label) -> str:
+    what = ("difference in mean (percentage points)" if prop in _DRY_DIFF_PROPS
+            else "% change in mean")
+    return (f"vs {ref_label}: {what} [95% hierarchical bootstrap CI] · BH-adj. Welch p on "
+            f"pair-group values")
+
+
+def dry_summary(groups, prop, ylabel, fig_dir, *, group_col, roles=None, reference=None,
+                strata="auto", colors=None, seed=0) -> None:
+    """A dry property across `group_col`, one position per (stratum, group value) as in
+    replicate_summary: each pair group a dot with its 95% bootstrap CI (cells resampled within
+    each run), the mean ± SD across pair groups as a black bar. With `reference`, each position is
+    annotated vs the reference in its stratum (compare_dry) and the table is written to
+    <fig_dir>/stats/ifxm_{prop}_stats_by_{group_col}.csv.
+    File: ifxm_{prop}_by_{group_col}.png"""
+    recs = _dry_usable(groups, prop, group_col)
+    if not recs:
+        return
+    roles = roles or infer_roles(groups)
+    colors = colors or color_map_for(groups, group_col, roles)
+    res, ref = None, None
+    if reference is not None:
+        res = compare_dry(recs, prop, group_col, reference, roles=roles, strata=strata,
+                          seed=seed)
+        scols, ref = res["strata_cols"], res["reference"]
+        dry_stats_table(res).to_csv(_stats_path(fig_dir, "ifxm", prop, group_col), index=False)
+    else:
+        scols = strata_cols(recs, group_col, roles) if strata == "auto" else list(strata or ())
+    positions = _positions(recs, group_col, scols, roles, ref)
+    row_at = {(row["_key"], row["group"]): row for row in res["rows"]} if res else {}
+
+    fig, ax = plt.subplots(figsize=(max(5, 0.95 * len(positions) + 1.5), 5.5))
+    for i, (key, gv, rs) in enumerate(positions):
+        c = colors.get(gv, FALLBACK_COLOR)
+        vals = np.array([r["dry"][prop] for r in rs])
+        ci = np.array([_dry_ci(r, prop) for r in rs])
+        xs = i + (np.linspace(-0.15, 0.15, vals.size) if vals.size > 1 else np.zeros(1))
+        yerr = np.nan_to_num(np.vstack([vals - ci[:, 0], ci[:, 1] - vals]).clip(min=0))
+        ax.errorbar(xs, vals, yerr=yerr, fmt="o", color=c, ecolor=c, mec="black", mew=0.8,
+                    ms=7, elinewidth=1.4, capsize=3, zorder=4)
+        ax.hlines(vals.mean(), i - 0.3, i + 0.3, color="black", lw=2, zorder=5)
+        if vals.size > 1:
+            ax.errorbar(i, vals.mean(), yerr=np.std(vals, ddof=1), color="black", capsize=5,
+                        lw=1.2, zorder=5)
+    ax.set_xticks(range(len(positions)))
+    ax.set_xticklabels([f"{value_label(group_col, gv, roles)} (n={len(rs)})"
+                        for _, gv, rs in positions], fontsize=FS_TICK, rotation=45, ha="right")
+    ax.set_xlim(-0.5, len(positions) - 0.5)
+    ax.set_ylabel(ylabel)
+    if scols:
+        _run_separators(ax, [k for k, _, _ in positions],
+                        lambda k: _stratum_label(k, scols, roles))
+    if res:
+        y0, y1 = ax.get_ylim()
+        ax.set_ylim(y0, y1 + (y1 - y0) * 0.32)
+        trans = blended_transform_factory(ax.transData, ax.transAxes)
+        for i, (k, gv, _) in enumerate(positions):
+            txt = _dry_stat_text(row_at.get((k, gv)), prop)
+            if txt:
+                ax.text(i, 0.985, txt, transform=trans, ha="center", va="top", fontsize=FS_N,
+                        color="black" if txt != "ref" else _N_COLOR, linespacing=1.1)
+    sub = ("dots = H2O/D2O pair groups (95% bootstrap CI over cells), bar = mean ± SD across "
+           "groups; n = pair groups")
+    if res:
+        sub += "\n" + _dry_caption(prop, value_label(group_col, ref, roles))
+    ax.set_title(f"population {prop.replace('_', ' ')} — by {group_col}\n{sub}", fontsize=9)
+    _save(fig, f"ifxm_{prop}_by_{group_col}.png", fig_dir)
+
+
+def dry_fold_change(groups, prop, ylabel, fig_dir, *, group_col, reference, roles=None,
+                    strata="auto", colors=None, seed=0) -> None:
+    """Forest plot of a dry property vs the `reference` value of `group_col` within each stratum:
+    % change in the mean (percentage-point difference for water_fraction) with its 95%
+    hierarchical-bootstrap CI and the BH-adjusted p at the right.
+    File: ifxm_{prop}_foldchange_by_{group_col}.png"""
+    res = compare_dry(groups, prop, group_col, reference, roles=roles, strata=strata, seed=seed)
+    rows = [r for r in res["rows"] if not r["is_ref"]]
+    if not rows:
+        return
+    dry_stats_table(res).to_csv(_stats_path(fig_dir, "ifxm", prop, group_col), index=False)
+    roles = roles or infer_roles(groups)
+    colors = colors or color_map_for(groups, group_col, roles)
+    scols, ref = res["strata_cols"], res["reference"]
+    n = len(rows)
+    fig, ax = plt.subplots(figsize=(8.5, max(2.6, 0.42 * n + 1.6)))
+    for i, row in enumerate(rows):
+        v, lo, hi, unit = _dry_effect(row, prop)
+        ax.errorbar(v, n - 1 - i, xerr=[[max(v - lo, 0)], [max(hi - v, 0)]], fmt="o",
+                    color=colors.get(row["group"], FALLBACK_COLOR), ms=7, mec="black", mew=0.6,
+                    capsize=3, lw=1.5)
+    ax.axvline(0, color=_N_COLOR, ls="--", lw=1, zorder=0)
+    ax.set_yticks([n - 1 - i for i in range(n)])
+    ax.set_yticklabels([(f"{row['stratum']}  ·  " if scols else "")
+                        + f"{value_label(group_col, row['group'], roles)} (n={row['n_groups']})"
+                        for row in rows], fontsize=8)
+    ax.set_ylim(-0.7, n - 0.3)
+    trans = blended_transform_factory(ax.transAxes, ax.transData)
+    for i, row in enumerate(rows):
+        ax.text(1.02, n - 1 - i, _fmt_p(row.get("p_adj")), transform=trans, ha="left",
+                va="center", fontsize=FS_N, clip_on=False)
+    what = ("difference in mean (percentage points)" if prop in _DRY_DIFF_PROPS
+            else "% change in mean")
+    ax.set_xlabel(f"{what} vs {value_label(group_col, ref, roles)} — {ylabel}")
+    note = f"\nno {ref} pair group in: {', '.join(res['skipped'])}" if res["skipped"] else ""
+    ax.set_title(f"population {prop.replace('_', ' ')} — vs {value_label(group_col, ref, roles)}, "
+                 f"by {group_col}\nmean over pair groups, 95% hierarchical bootstrap CI; "
+                 f"n = pair groups; BH-adj. Welch p on pair-group values{note}", fontsize=9)
+    _save(fig, f"ifxm_{prop}_foldchange_by_{group_col}.png", fig_dir)
+
+
+def dry_timecourse(groups, prop, ylabel, fig_dir, *, time_col=None, series_col=None, roles=None,
+                   colors=None) -> None:
+    """A dry property vs time (the h2o run's time annotation): each pair group a dot with its 95%
+    bootstrap CI, a line through the mean at each time, one color per `series_col` value.
+    File: ifxm_{prop}_timecourse[_{series_col}].png"""
+    recs = _dry_usable(groups, prop)
+    if not recs:
+        return
+    roles = roles or infer_roles(groups)
+    time_col = time_col if time_col is not None else _find_time_col(groups, roles)
+    if time_col is None:
+        return
+    conv = _role_for(groups, time_col, roles).get("to_hours") or (lambda v: float(v))
+    colors = colors or (color_map_for(groups, series_col, roles) if series_col else {})
+    keys = group_order(recs, series_col, roles) if series_col else ["all"]
+    xs_all = []
+    pts = {}
+    for g in recs:
+        try:
+            x = conv(rget(g, time_col))
+        except (TypeError, ValueError):
+            continue
+        k = rget(g, series_col) if series_col else "all"
+        pts.setdefault(k, []).append((x, g["dry"][prop], *_dry_ci(g, prop)))
+        xs_all.append(x)
+    if not pts:
+        return
+    span = (max(xs_all) - min(xs_all)) or 1.0
+    fig, ax = plt.subplots(figsize=(8, 5))
+    handles = []
+    for j, k in enumerate(k for k in keys if k in pts):
+        c = colors.get(k, FALLBACK_COLOR) if series_col else "black"
+        arr = np.array(sorted(pts[k]))
+        off = (j - (len(pts) - 1) / 2) * span * 0.025
+        # spread the pair groups that share a time within the series, so their CIs don't overlap
+        jit = np.zeros(len(arr))
+        for t in np.unique(arr[:, 0]):
+            idx = np.flatnonzero(arr[:, 0] == t)
+            jit[idx] = (np.arange(idx.size) - (idx.size - 1) / 2) * span * 0.008
+        yerr = np.nan_to_num(np.vstack([arr[:, 1] - arr[:, 2], arr[:, 3] - arr[:, 1]]).clip(min=0))
+        ax.errorbar(arr[:, 0] + off + jit, arr[:, 1], yerr=yerr, fmt="o", color=c, ecolor=c,
+                    mec="black", mew=0.6, ms=6, capsize=3, lw=0, elinewidth=1.2, zorder=4)
+        tx = np.unique(arr[:, 0])
+        ax.plot(tx + off, [arr[arr[:, 0] == t, 1].mean() for t in tx], color=c, lw=1.6,
+                zorder=3)
+        handles.append(Line2D([], [], color=c, marker="o", label=value_label(series_col, k, roles)
+                              if series_col else "all"))
+    ax.set_xlabel("Time (h)")
+    ax.set_ylabel(ylabel)
+    if series_col:
+        place_legend(ax, handles=handles)
+    ax.set_title(f"population {prop.replace('_', ' ')} — timecourse"
+                 + (f" by {series_col}" if series_col else "")
+                 + "\ndots = pair groups (95% bootstrap CI over cells), line = mean per time",
+                 fontsize=10)
+    _save(fig, f"ifxm_{prop}_timecourse{f'_{series_col}' if series_col else ''}.png", fig_dir)
+
+
+def dry_inputs(groups, fig_dir, *, roles=None, label_cols=None) -> None:
+    """The inputs of every pair group's calculation, to check them at a glance: mean buoyant mass
+    in H2O and in D2O (top) and the H2O run's mean volume (bottom), each with its 95% bootstrap
+    CI; the fluid densities used are in the tick labels. Groups ordered by `label_cols` (default:
+    every grouping / time column). File: ifxm_dry_inputs.png"""
+    if not groups:
+        return
+    roles = roles or infer_roles(groups)
+    if label_cols is None:
+        label_cols = [c for c, i in roles.items() if i["role"] in _STAT_ROLES
+                      and len(group_order(groups, c, roles)) >= 2]
+    gs = sort_records(groups, label_cols, roles) if label_cols else list(groups)
+    x = np.arange(len(gs))
+
+    def ci(b):
+        b = np.asarray(b, float)
+        b = b[np.isfinite(b)]
+        return np.percentile(b, [2.5, 97.5]) if b.size else (np.nan, np.nan)
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(max(6, 0.75 * len(gs) + 2.5), 7), sharex=True,
+                                   gridspec_kw=dict(height_ratios=[1.3, 1], hspace=0.08))
+    for key, mk, fc, lab in (("mean_bm_h2o_pg", "o", "#3b75af", "in H2O medium"),
+                             ("mean_bm_d2o_pg", "s", "white", "in D2O medium")):
+        v = np.array([g["inputs"][key] for g in gs])
+        c = np.array([ci(g["inputs_boot"][key]) for g in gs])
+        ax1.errorbar(x, v, yerr=np.nan_to_num(np.vstack([v - c[:, 0], c[:, 1] - v]).clip(min=0)),
+                     fmt=mk, color="#3b75af", mfc=fc, mec="#3b75af", ms=7, capsize=3, lw=0,
+                     elinewidth=1.2, label=lab)
+    ax1.set_ylabel("Mean buoyant mass (pg)")
+    place_legend(ax1, loc="upper right")
+    v = np.array([g["inputs"]["mean_vol_h2o_fl"] for g in gs])
+    c = np.array([ci(g["inputs_boot"]["mean_vol_h2o_fl"]) for g in gs])
+    ax2.errorbar(x, v, yerr=np.nan_to_num(np.vstack([v - c[:, 0], c[:, 1] - v]).clip(min=0)),
+                 fmt="o", color="#555555", ms=7, capsize=3, lw=0, elinewidth=1.2)
+    ax2.set_ylabel("Mean volume, H2O run (fL)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(
+        [f"{g['sample']}: " + ", ".join(value_label(c_, rget(g, c_), roles) for c_ in label_cols)
+         + f"\nρ {g['inputs']['rho_h2o']:.4f} / {g['inputs']['rho_d2o']:.4f}" for g in gs],
+        fontsize=FS_N, rotation=45, ha="right")
+    ax1.set_title("D2O-paired inputs per pair group — means of the plotted cells "
+                  "(95% bootstrap CI)\ntick: group: annotations, then ρ H2O / D2O medium (g/mL)",
+                  fontsize=10)
+    _save(fig, "ifxm_dry_inputs.png", fig_dir)
+
+
+def dry_report(groups, fig_dir, *, roles=None, overrides=None, references=None, props=None,
+               prop_labels=None, out_pptx=None) -> None:
+    """The D2O-paired dry-property deck from pair_groups output: dry_properties.csv (dry_table),
+    the inputs figure, then per dry prop a dry_summary per grouping column (+ dry_fold_change
+    when that column has a confirmed reference in `references`) and, with a time column, a
+    dry_timecourse per grouping column. `overrides` = the driver's ROLE_OVERRIDES (roles are
+    inferred on the groups, i.e. the h2o runs' annotations). With `out_pptx`, saves the deck with
+    a cell-count table of the runs used (after outlier rejection) first."""
+    fig_dir = Path(fig_dir)
+    if not groups:
+        print("  dry_report: no h2o+d2o pair groups — no dry-property figures")
+        return
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    roles = roles or infer_roles(groups, overrides=overrides)
+    dry_table(groups).to_csv(fig_dir / "dry_properties.csv", index=False)
+    labels = {**DRY_PROPS, **(prop_labels or {})}
+    refs = references or {}
+    cols = [c for c, i in roles.items() if i["role"] in ("boolean", "categorical", "ordered")
+            and len(group_order(groups, c, roles)) >= 2]
+    time_col = _find_time_col(groups, roles)
+    dry_inputs(groups, fig_dir, roles=roles)
+    for p in (props or list(DRY_PROPS)):
+        for c in cols:
+            dry_summary(groups, p, labels[p], fig_dir, group_col=c, roles=roles,
+                        reference=refs.get(c))
+            if refs.get(c) is not None:
+                dry_fold_change(groups, p, labels[p], fig_dir, group_col=c, roles=roles,
+                                reference=refs[c])
+        if time_col is not None:
+            for c in (cols or [None]):
+                dry_timecourse(groups, p, labels[p], fig_dir, time_col=time_col, series_col=c,
+                               roles=roles)
+    if out_pptx is not None:
+        runs = [r for g in groups for r in g["run_records"]]
+        save_pptx(fig_dir, out_pptx, count_tables={"D2O-paired runs": runs})
+
+
+# ---------------------------------------------------------------------------
 # Cell counts per sample — before gating / after gating / after outlier rejection
 # ---------------------------------------------------------------------------
 def cell_count_rows(records) -> list:
@@ -2778,14 +3356,16 @@ def qc_pair_confidence(paired_records, datatype, fig_dir, *, prop_labels=None) -
 
 
 def qc_report(records, datatype, fig_dir, *, paired_records=None, props=None, prop_labels=None,
-              roles=None, order_col=None, low_frac=0.5) -> None:
+              roles=None, order_col=None, low_frac=0.5, count_records=None) -> None:
     """Everything in the QC deck for one dataset: qc_cell_counts + qc_drift on `records` (the
     records that fed the main deck, after reject_outliers), and qc_pair_confidence on
     `paired_records` (iFXM load_ifxm_paired records) when given. Then
     save_pptx(fig_dir, <exp>_qc.pptx). Raises if the two record sets hold different cells
-    (check_same_cells)."""
+    (check_same_cells). `count_records`: the records for the cell-count waterfall instead of
+    `records` — with run pairing, every run (d2o / optiprep included) while the drift panels keep
+    to the main-deck runs."""
     check_same_cells(records, paired_records, "qc_report")
-    qc_cell_counts(records, datatype, fig_dir, low_frac=low_frac)
+    qc_cell_counts(count_records or records, datatype, fig_dir, low_frac=low_frac)
     qc_drift(records, datatype, fig_dir, props=props, prop_labels=prop_labels, roles=roles,
              order_col=order_col)
     if paired_records:

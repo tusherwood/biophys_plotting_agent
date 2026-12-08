@@ -64,6 +64,11 @@ experiment; the skill reads them from the metadata rather than assuming a fixed 
 > **Note:** density is always absolute (`pair_cell_density_g_per_mL`, computed by the hdf5 pipeline
 > itself) — there is no baseline to supply.
 
+If runs of one sample were paired across media in the analysis wizard (the workbook's `pairing`
+sheet), h2o + d2o pair groups also get a `<exp>_dry.pptx` deck. It shows population dry mass, dry
+volume, dry density and water content (provisional two-fluid model), compared across the
+annotation columns. D2O / optiprep runs stay out of the main figures.
+
 ## Layout
 
 ```

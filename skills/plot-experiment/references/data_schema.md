@@ -19,6 +19,7 @@ one half):
 <...>_compiled/                     # from compile_experiment.py  (iFXM)
 ├── experiment_data.xlsx            # 'metadata' sheet + one worksheet per sample + 'README'
 │                                   #   (+ 'sickle_annotations' if annotate_sickle_cells.py ran)
+│                                   #   (+ 'pairing' if runs were paired across media)
 ├── concat_vqvae_cache.pt           # per-frame crop images (NOT needed for these plots)
 ├── concat_vqvae_cache_metadata.parquet  # one row per crop; see "Per-cell ids" below
 └── {sheet}_pair_overflow.csv       # only if a paired block exceeded Excel's row limit
@@ -61,6 +62,7 @@ used by the toolkit:
 | `has_gate`                      | False = sample had no gate file and was compiled **ungated**   |
 | `n_<block>_ungated`, `n_<block>_gated` | cells in each block (`mass`, `paired`, `volume`) before / after gating; feed the cell-count tables |
 | `has_mass`, `has_volume`, `has_pairing`, `has_images`, `coulter_column`, `calibration_factor` | availability flags / provenance |
+| `density_category`, `category_mean_density` | the density category the sample's imaging was analysed in and its mean density (g/mL; NaN for "Skip", blank for no category) — structural; `category_mean_density` is the medium density `pair_groups` uses |
 | legacy: `bm_gate_lower/upper`, `ifxm_gate_lower/upper`, `has_bm_gate`, `has_ifxm_gate` | older xlsx files only — blocks were written ungated, so the loaders gate with these (mass gate on `mass`, volume gate on `vol`) |
 
 The loaders tell the two formats apart by the presence of `has_gate` / any `gate_*` column.
@@ -124,6 +126,27 @@ notes and the deck's first slide(s) (`save_pptx(..., count_tables={"iFXM": ifxm,
 matches each paired cell to the `mass_` row with the identical `mass_pg` value and takes its
 `mass_peak_time_h` (hours since run start), stored row-aligned as `record["time_h"]` (NaN if there's
 no match or the mass value is ambiguous). Used by `props_vs_time`.
+
+### `pairing` sheet — runs of one sample in different media (optional)
+
+Written by `compile_experiment.py` when runs were paired in the analysis wizard (biophys_helpers
+`run_pairing.py`). One row per sample with a group or a run type:
+
+| column | meaning |
+|---|---|
+| `group_id` | `G01`, `G02`, … ; blank (NaN) = not paired |
+| `run_type` | `h2o` / `d2o` / `optiprep` |
+| `sample_name`, `sheet_name` | join to the metadata sheet |
+| `n_in_group` | samples in the group (0 = not paired) |
+| `density_category`, `category_mean_density` | as in the metadata sheet |
+
+The loaders copy it into each record's meta as `pair_group` and `run_type` (`''` for a sample not
+on the sheet). Both are structural. Without the sheet neither key exists and
+`main_deck_records` returns every record. A paired (`pair_`) record also carries `media_density`:
+the median of `pair_media_density_g_per_mL`, `pair_groups`' last-resort medium density.
+`main_deck_records` keeps h2o and untyped runs for the main / breakout / props-vs-time / QC-drift
+figures. `pair_groups` turns h2o + d2o groups into one record per group (see SKILL.md, "D2O-paired
+dry properties").
 
 ### Per-cell ids — joining the workbook to the crop cache / sickle sheet
 
@@ -240,6 +263,18 @@ ifxm-{cellcol}_{prop}_..._by_{cellcol}.png         # CELL_SPLIT figures (samples
 ```
 
 The QC deck (`qc_report`, default) goes to `<exp>_qc_fig/` → `<exp>_qc.pptx`.
+
+With h2o + d2o pair groups, `dry_report` writes `<exp>_dry_fig/` → `<exp>_dry.pptx`
+(`dryprop` ∈ `dry_mass`, `dry_volume`, `dry_density`, `water_fraction`):
+
+```
+ifxm_dry_inputs.png                                # per pair group: mean buoyant masses, volume, densities
+ifxm_{dryprop}_by_{col}.png                        # dry_summary (pair groups [+ stats vs REFERENCES[col]])
+ifxm_{dryprop}_foldchange_by_{col}.png             # dry_fold_change vs REFERENCES[col]
+ifxm_{dryprop}_timecourse_{col}.png                # dry_timecourse (with a time column)
+dry_properties.csv                                 # dry_table: inputs, sources, values, 95% CIs
+stats/ifxm_{dryprop}_stats_by_{col}.csv            # compare_dry table
+```
 
 **Processed data (iFXM, default).** `export_processed` writes
 `processed_data/<exp>_processed.xlsx`, which holds the plotted cells: gated, finite, and after the

@@ -50,6 +50,15 @@ TIME_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_props_vs_time.pptx"
 # repeated conditions), and pairing-confidence ridges / scatters. Own fig dir, never the main deck.
 QC_FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_qc_fig"
 QC_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_qc.pptx"
+# D2O-paired dry properties (only when experiment_data.xlsx has a 'pairing' sheet with h2o + d2o
+# groups): population dry mass / dry volume / dry density / water content per pair group, plotted
+# across the annotation columns. Own fig dir and deck; the figures' table is <DRY_FIG_DIR>/
+# dry_properties.csv. FLUID_DENSITY overrides the medium density (g/mL) by sample name or run type,
+# e.g. {"d2o": 1.095} or {"<sample>": 1.095}; otherwise each run's category_mean_density (metadata),
+# then its pair_media_density_g_per_mL, is used — a run with neither stops with an error naming it.
+DRY_FIG_DIR   = OUT_ROOT / f"{EXP_NAME}_dry_fig"
+DRY_PPTX_OUT  = OUT_ROOT / f"{EXP_NAME}_dry.pptx"
+FLUID_DENSITY = {}
 # Column giving the acquisition order for the drift plot (e.g. a run index / timestamp), or None
 # to use the metadata row order.
 QC_ORDER_COL = None
@@ -129,18 +138,27 @@ def main() -> None:
     #   ifxm_paired = tk.reject_outliers(ifxm_paired, **OUTLIER_SPEC)
     #   coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])
 
+    # --- Run pairing (h2o / d2o / optiprep, from the 'pairing' sheet) ---------------------------
+    # ifxm_runs keeps every run (after rejection): the exports, the QC cell counts and the dry
+    # properties use it. The main / breakout / props-vs-time / QC-drift figures show only h2o and
+    # untyped runs, so D2O / optiprep buoyant masses never share axes with H2O ones.
+    # Without a pairing sheet main_deck_records returns every record unchanged.
+    ifxm_runs   = ifxm
+    ifxm        = tk.main_deck_records(ifxm)
+    ifxm_paired = tk.main_deck_records(ifxm_paired)
+
     # --- Processed-data export (default, iFXM): exactly the cells the plots show --------------
     # One sheet per sample (same sheet names), pair_cell_id + pair_mass_pg / pair_volume_fl /
     # pair_cell_density_g_per_mL (unpaired: mass_mass_pg / vol_cell_id + vol_volume_fl), plus
     # metadata + README sheets. Pass the load_ifxm records after reject_outliers. Reloads with
     # tk.load_ifxm(PROCESSED_XLSX), the file path, not its folder.
-    if ifxm:
-        tk.export_processed(ifxm, COMPILED_DIR, PROCESSED_XLSX)
+    if ifxm_runs:
+        tk.export_processed(ifxm_runs, COMPILED_DIR, PROCESSED_XLSX)
     # --- Cropped crop cache (if the user said yes): the images of exactly those cells ---------
     # Same records as export_processed. Writes PROCESSED_CACHE + its _metadata.parquet, the pair
     # VAEImagingAnalysis' run_pipeline.py trains on (--data <processed_data dir>).
-    if ifxm and CROP_CACHE:
-        tk.export_processed_cache(ifxm, COMPILED_DIR, PROCESSED_CACHE)
+    if ifxm_runs and CROP_CACHE:
+        tk.export_processed_cache(ifxm_runs, COMPILED_DIR, PROCESSED_CACHE)
 
     # --- iFXM: inspect the annotation schema, show the plan, run it -----------------------
     if ifxm:
@@ -226,11 +244,21 @@ def main() -> None:
     if ifxm:
         tk.qc_report(ifxm, "ifxm", QC_FIG_DIR, paired_records=ifxm_paired,
                      props=list(IFXM_LABELS), prop_labels=IFXM_LABELS, roles=roles,
-                     order_col=QC_ORDER_COL)
+                     order_col=QC_ORDER_COL, count_records=ifxm_runs)
     if coulter:
         tk.qc_report(coulter, "coulter", QC_FIG_DIR, props=list(COULTER_LABELS),
                      prop_labels=COULTER_LABELS, roles=croles, order_col=QC_ORDER_COL)
     tk.save_pptx(QC_FIG_DIR, QC_PPTX_OUT)
+
+    # --- D2O-paired dry properties (only with h2o + d2o pair groups) -----------------------------
+    # One record per pair group from each run's plotted cells (after rejection): mean buoyant mass
+    # in H2O and D2O, the H2O run's mean volume, the two medium densities -> tk.dry_properties
+    # (PROVISIONAL two-fluid model). Plotted by every grouping column (stats vs REFERENCES) and
+    # over time; the deck opens with the cell counts of the runs used.
+    if ifxm_runs and tk.has_run_pairing(ifxm_runs):
+        groups = tk.pair_groups(ifxm_runs, fluid_density=FLUID_DENSITY)
+        tk.dry_report(groups, DRY_FIG_DIR, overrides=ROLE_OVERRIDES, references=REFERENCES,
+                      out_pptx=DRY_PPTX_OUT)
 
 
 if __name__ == "__main__":

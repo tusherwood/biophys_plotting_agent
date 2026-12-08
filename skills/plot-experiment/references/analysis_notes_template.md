@@ -40,6 +40,10 @@ any sample with has_gate = False (compiled ungated) or an unusually large drop. 
 - QC deck (`<EXP_NAME>_qc.pptx`): `QC_ORDER_COL` (or metadata row order); samples flagged
   (< 50% kept) and any repeated condition with visible drift
 - Processed data (`processed_data/<EXP_NAME>_processed.xlsx`): plotted iFXM cells, per sample — or skipped (why)
+- D2O-paired dry deck (`<EXP_NAME>_dry.pptx`): pair groups used (h2o / d2o runs) and skipped
+  (why); medium density per run and its source (`FLUID_DENSITY` overrides and why); dry-property
+  method (provisional two-fluid model, or the user's doc — name it); stats reference — or no
+  `pairing` sheet
 - Cropped image cache (`processed_data/<EXP_NAME>_vqvae_cache.pt` + `_metadata.parquet`): yes (crops / cells kept) / no / no cache in the compiled dir
 
 ## Customizations & data handling

@@ -26,7 +26,8 @@ Bundled files (reference via `${CLAUDE_PLUGIN_ROOT}/skills/plot-experiment/`):
   `grid_heatmap`/`props_vs_time`), replicate-aware statistics (`replicate_summary`/`fold_change`/
   `quantile_shift`), per-cell splits (`attach_cell_annotations`/`split_by_cell_col`)
   → `build_plan`/`render_plan`/`autoplot` → pptx (plus default second `props_vs_time` and third
-  `qc_report` decks).
+  `qc_report` decks), and D2O-paired population dry properties (`main_deck_records`/
+  `pair_groups`/`dry_properties`/`dry_report` → a fourth `<exp>_dry.pptx` deck).
 - `reference_driver.py` — the driver template you adapt.
 - `vqvae_cache_io.py` — torch-free crop-cache row selection behind `tk.export_processed_cache`
   (copied into the analysis dir only when the user wants the cropped image cache).
@@ -169,6 +170,24 @@ the gated cells). Options: **yes** / **no**; say the output is a second copy of 
 (size ≈ the compiled cache × fraction kept). A yes sets `CROP_CACHE = True` in the driver (see
 "Cropped crop cache" below); a past analysis's answer (step 0) is the suggested option. Skip the
 question when there is no cache, and say so in the plan.
+
+**D2O-paired runs — when `experiment_data.xlsx` has a `pairing` sheet.** The analysis wizard's
+run pairing groups runs of one biological sample measured in different media (`group_id`,
+`run_type` h2o / d2o / optiprep). The loaders put these in every record's meta as `pair_group` and
+`run_type` (structural, never a grouping column). In the plan:
+- Say the main, breakout, props-vs-time and QC-drift figures use only h2o and untyped runs
+  (`tk.main_deck_records`). D2O and optiprep buoyant masses are in a denser medium, so they never
+  share axes with H2O ones. The exports and the QC cell-count waterfall keep every run.
+- Preview `tk.pair_groups(tk.reject_outliers(ifxm, ...))` and list the pair groups it finds, with
+  each run's medium density and its source, plus anything skipped (an optiprep run, a group missing
+  a fluid, a run with a run type but no group).
+- A run with no medium density (blank `category_mean_density`, e.g. the Skip category, and no
+  `pair_` block) stops `pair_groups` with an error naming it. Ask the user for that run's density
+  (g/mL) and put it in the driver's `FLUID_DENSITY` (`{"<sample>": ...}` or `{"d2o": ...}`). Never
+  guess a density.
+- Say the dry-property calculation is provisional (see "D2O-paired dry properties" below).
+No extra question otherwise: the dry deck is made whenever there are h2o + d2o groups. Its stats
+use the same confirmed `REFERENCES`.
 
 Behavior to convey: **every** boolean/categorical/approved-ordered column becomes its own grouping
 axis (no cardinality cap — everything is plotted; reorganize on a later pass). Multiple columns are
@@ -440,8 +459,8 @@ ifxm_paired = tk.reject_outliers(ifxm_paired, **spec)
 coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])
 ```
 **Processed-data export (default, iFXM — do not ask).** The template's
-`tk.export_processed(ifxm, COMPILED_DIR, PROCESSED_XLSX)` runs right after the `reject_outliers`
-lines and writes `processed_data/<EXP_NAME>_processed.xlsx` (in `OUT_ROOT`, beside the decks): the
+`tk.export_processed(ifxm_runs, COMPILED_DIR, PROCESSED_XLSX)` runs right after the
+`reject_outliers` lines (`ifxm_runs` = every run, D2O / optiprep included, after rejection) and writes `processed_data/<EXP_NAME>_processed.xlsx` (in `OUT_ROOT`, beside the decks): the
 cells the plots show, in `experiment_data.xlsx`'s layout. Each sample gets one sheet, under the
 same sheet name. A paired sample's sheet holds `pair_cell_id`, `pair_mass_pg`, `pair_volume_fl` and
 `pair_cell_density_g_per_mL`, one row per kept cell, so a cell removed by the joint trim is gone
@@ -473,6 +492,46 @@ Notes: always clean both iFXM record sets with the same spec. `load_ifxm_paired`
 always trimmed jointly, even with `joint=False`, so scatter rows stay aligned. `verbose=True`
 prints how many cells each sample dropped. Low-level keep-masks (`tk.outlier_mask`, `keep_mad`/`keep_iqr`/`keep_percentile`)
 are exposed for bespoke logic. (k-sigma/3-std is intentionally not built in — ask if the user wants it.)
+
+## D2O-paired dry properties (automatic when the workbook has h2o + d2o pair groups)
+
+`tk.pair_groups(ifxm_runs, fluid_density=FLUID_DENSITY)` makes one record per pair group from the
+records **after** outlier rejection (CLAUDE.md "Cell selection rule"). Per group:
+- mean buoyant mass of each run's plotted `mass` cells: an imaged run's matched `pair_` cells, or a
+  mass-only run's `mass_` cells;
+- mean volume of the h2o run's plotted `vol` cells;
+- each run's medium density: `FLUID_DENSITY` by sample name, then by run type, then the run's
+  `category_mean_density`, then its `pair_media_density_g_per_mL`.
+
+`tk.dry_properties` turns these into dry mass, dry volume, dry density and water content (volume
+fraction). **It is PROVISIONAL**: the two-fluid exchange model (`V_dry = (m_h2o − m_d2o) /
+(ρ_d2o − ρ_h2o)`, `ρ_dry = (m_h2o·ρ_d2o − m_d2o·ρ_h2o) / (m_h2o − m_d2o)`, `m_dry = V_dry·ρ_dry`,
+water = `1 − V_dry/V_total`). The user will supply the exact calculation; it then replaces that one
+function's body. Say "provisional" whenever you describe these numbers.
+
+Each group's 95% CI comes from bootstrapping cells within each run (2,000 draws; an imaged h2o
+run's mass and volume are drawn together). Group records carry the h2o run's meta, so they group,
+stratify and order like samples. The meta also holds the h2o run's time; the d2o run is measured
+later.
+
+`tk.dry_report(groups, DRY_FIG_DIR, overrides=ROLE_OVERRIDES, references=REFERENCES,
+out_pptx=DRY_PPTX_OUT)` writes `<exp>_dry_fig/` → `<exp>_dry.pptx`:
+- a cell-count table of the runs used;
+- `ifxm_dry_inputs.png`: per group, the mean buoyant masses in both media and the mean volume
+  with CIs, and the densities used. Check it first: an unexpected value here explains odd dry
+  numbers;
+- per dry prop and grouping column, `dry_summary` (dots = pair groups with CIs, bar = mean ± SD
+  across groups, positions within strata as in `replicate_summary`);
+- with a confirmed reference, also stats on that figure and a `dry_fold_change` forest. That is
+  the % change in mean, or the difference in percentage points for water content, with a
+  hierarchical-bootstrap CI (resample groups, then each group's cell bootstrap), and BH-adjusted
+  Welch p on the group values. **The pair group is the unit of replication.**
+- with a time column, `dry_timecourse` per grouping column;
+- the table `dry_properties.csv` (inputs, sources, every dry prop with `_lo` / `_hi`) and
+  `stats/ifxm_<prop>_stats_by_<col>.csv`.
+
+Groups whose d2o mean buoyant mass is not below the h2o one get NaN, with a warning. Report it;
+don't drop or fix runs yourself.
 
 ## Gotchas
 - **iFXM gating is upstream**: `compile_experiment.py` gates every block (AND of all five gates)
