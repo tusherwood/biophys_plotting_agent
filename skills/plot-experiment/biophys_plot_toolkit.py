@@ -796,6 +796,40 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
     return out
 
 
+def check_same_cells(records, paired_records, where="") -> None:
+    """Raise if `paired_records` (load_ifxm_paired, for scatter / props-vs-time / pairing QC) and
+    `records` (load_ifxm, for every other plot and the exports) hold different cells for any sample
+    in both: a different outlier_rejection history, or different mass / vol / density values. That
+    happens when a driver trims one set and not the other, and would make the scatters show cells
+    the other plots dropped (CLAUDE.md "Cell selection rule"). Samples in only one set (e.g. unpaired
+    runs, a sample filtered out of both differently on purpose) are not compared."""
+    if not records or not paired_records:
+        return
+    by_sample = {r["sample"]: r for r in records}
+    bad = []
+    for pr in paired_records:
+        r = by_sample.get(pr["sample"])
+        if r is None or not r.get("row_aligned"):
+            continue
+        ra, pa = r.get("outlier_rejection", []), pr.get("outlier_rejection", [])
+        same = ra == pa and all(
+            np.array_equal(np.asarray(r["props"].get(k, _EMPTY), float),
+                           np.asarray(pr["props"].get(k, _EMPTY), float), equal_nan=True)
+            for k in ("mass", "vol", "density"))
+        if not same:
+            n = lambda x: np.asarray(x["props"].get("mass", _EMPTY)).size
+            bad.append(f"{pr['sample']!r}: {n(r)} cells (rejection: {'; '.join(ra) or 'none'}) vs "
+                       f"{n(pr)} paired cells (rejection: {'; '.join(pa) or 'none'})")
+    if bad:
+        nl = "\n    "
+        more = f"{nl}... and {len(bad) - 5} more" if len(bad) > 5 else ""
+        raise ValueError(
+            f"{where or 'check_same_cells'}: the load_ifxm and load_ifxm_paired records hold "
+            f"different cells for {len(bad)} sample(s):{nl}" + nl.join(bad[:5]) + more +
+            "\nApply the same reject_outliers(...) call to both record sets (CLAUDE.md 'Cell "
+            "selection rule').")
+
+
 # ---------------------------------------------------------------------------
 # Per-cell annotations — join a per-cell table (e.g. the sickle_annotations sheet) onto the cells,
 # then split each sample by one of its columns so every combinator can group by it.
@@ -2748,7 +2782,9 @@ def qc_report(records, datatype, fig_dir, *, paired_records=None, props=None, pr
     """Everything in the QC deck for one dataset: qc_cell_counts + qc_drift on `records` (the
     records that fed the main deck, after reject_outliers), and qc_pair_confidence on
     `paired_records` (iFXM load_ifxm_paired records) when given. Then
-    save_pptx(fig_dir, <exp>_qc.pptx)."""
+    save_pptx(fig_dir, <exp>_qc.pptx). Raises if the two record sets hold different cells
+    (check_same_cells)."""
+    check_same_cells(records, paired_records, "qc_report")
     qc_cell_counts(records, datatype, fig_dir, low_frac=low_frac)
     qc_drift(records, datatype, fig_dir, props=props, prop_labels=prop_labels, roles=roles,
              order_col=order_col)
@@ -3136,7 +3172,8 @@ _COMBINATORS = None
 def autoplot(records, plan, datatype, fig_dir, prop_labels=None, paired_records=None) -> None:
     """Execute a plan's PlotSpecs. Distribution/timecourse plots run on `records`; scatter_by specs
     run on `paired_records` (row-aligned, from load_ifxm_paired) — pass it whenever the plan has
-    scatter pairs, or those specs are skipped. `prop_labels`: {prop: axis_label} for y-axis labels."""
+    scatter pairs, or those specs are skipped. `prop_labels`: {prop: axis_label} for y-axis labels.
+    Raises before plotting if the two record sets hold different cells (check_same_cells)."""
     global _COMBINATORS
     if _COMBINATORS is None:
         _COMBINATORS = {"plot_grouped": plot_grouped, "compare_groups": compare_groups,
@@ -3144,6 +3181,7 @@ def autoplot(records, plan, datatype, fig_dir, prop_labels=None, paired_records=
                         "facet": facet, "grid_heatmap": grid_heatmap,
                         "replicate_summary": replicate_summary, "fold_change": fold_change,
                         "quantile_shift": quantile_shift}
+    check_same_cells(records, paired_records, "autoplot")
     labels = prop_labels or {}
     roles = plan["roles"]
     warned = False

@@ -407,7 +407,9 @@ the joint trim. Density gets its own fence even though it's derived from mass an
 of the joint trim, a property's plotted distribution can lose cells from its interior, not just
 from beyond its own fence. Unpaired mass-only / volume-only samples (and Coulter) have one property
 per cell, so they are trimmed on that property alone. Because fences are per sample, both iFXM record sets
-get the same spec, the same fences and so the same cells. Use `joint=False` only if the user explicitly
+get the same spec, the same fences and so the same cells. Always apply the same `reject_outliers`
+call to both: `autoplot` and `qc_report` run `tk.check_same_cells(ifxm, ifxm_paired)` and stop with
+an error naming the samples if the two sets hold different cells. Use `joint=False` only if the user explicitly
 asks for each property to be trimmed independently. Scatter records stay joint either way, so the
 scatter rows stay aligned.
 
