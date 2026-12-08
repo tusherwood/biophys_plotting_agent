@@ -88,7 +88,7 @@ anything via `overrides={col: "ordered"|"categorical"|...}`.
 gating**, **after gating**, and **after outlier rejection** (one column per property). In the plan,
 show it for the recommended rejection so the user sees what each step removes before answering
 the outlier question: `print(tk.render_cell_counts(tk.reject_outliers(ifxm, method="iqr",
-props=[...], scope="per_sample")))` (and the same for `coulter`). With the default joint trim, a
+props=[...])))` (and the same for `coulter`). With the default joint trim, a
 paired sample's per-property columns are all equal. Point out any sample where
 gating or rejection removes an unusually large fraction. The same table goes in the notes (step 6)
 and on the first slide(s) of the main deck (`save_pptx(..., count_tables=...)`, already in the
@@ -154,8 +154,7 @@ sample-level columns. Files are prefixed `ifxm-<col>_`. Don't pass split records
 
 **Outlier rejection — ask every run (hard requirement).** Alongside the plan approval, always ask
 with `AskUserQuestion` whether to apply outlier rejection. Propose, as the first
-"(Recommended)" option, **Tukey fences (`iqr`, k=1.5), `per_sample` scope, on mass, volume and
-density** (every one of iFXM `mass`/`density`/`vol` and Coulter `volume` that the experiment
+"(Recommended)" option, **Tukey fences (`iqr`, k=1.5) on mass, volume and density** (every one of iFXM `mass`/`density`/`vol` and Coulter `volume` that the experiment
 has). Other options: **none** (plot verbatim), and **customize** (then walk through the full menu
 in "Outlier rejection" below). When reusing a past analysis (step 0), also offer the past
 analysis's spec as an option if it differs. Wire the answer into the driver (see that section)
@@ -384,12 +383,20 @@ records feeding straight into `build_plan`/`autoplot`/any combinator, so one cal
 downstream plot. Step 2 always asks the user whether to use it (recommended default: Tukey fences,
 per sample, on mass/volume/density, **joint across properties**):
 ```python
-OUTLIER_SPEC = dict(method="iqr", props=["mass", "density", "vol"], scope="per_sample")
+OUTLIER_SPEC = dict(method="iqr", props=["mass", "density", "vol"])
 ifxm        = tk.reject_outliers(ifxm, **OUTLIER_SPEC)          # ridge / box / heatmap / timecourse
 ifxm_paired = tk.reject_outliers(ifxm_paired, **OUTLIER_SPEC)   # scatter / props-vs-time
-coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"], scope="per_sample")
+coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])
 ```
 (Trim `props` to the properties that exist.)
+
+**Always per sample — not an option.** Every fence is computed from that sample's own gated cells,
+never from cells pooled across samples (repo rule; see `CLAUDE.md` "Cell selection rule").
+Perturbations often shift a sample's whole distribution, so a shared cutoff would trim some
+conditions far more than others. `reject_outliers` has no `scope` argument: `scope="per_sample"`
+from an older driver is accepted with a note, and any other value raises. Never offer pooled
+rejection. When reusing a past analysis (step 0) whose driver or notes used `scope="pooled"`, tell
+the user it is now per sample and drop the argument.
 
 **Joint trimming (default, `joint=True`).** For each paired sample, the Tukey fence of every
 selected property is computed once from the untrimmed (gated) cells. A cell outside **any** fence
@@ -399,8 +406,8 @@ and its cell count show the same cells. This is a single pass: fences are not re
 the joint trim. Density gets its own fence even though it's derived from mass and volume. Because
 of the joint trim, a property's plotted distribution can lose cells from its interior, not just
 from beyond its own fence. Unpaired mass-only / volume-only samples (and Coulter) have one property
-per cell, so they are trimmed on that property alone. Both iFXM record sets get the same spec and
-so the same mask; `bounds_from` is no longer needed. Use `joint=False` only if the user explicitly
+per cell, so they are trimmed on that property alone. Because fences are per sample, both iFXM record sets
+get the same spec, the same fences and so the same cells. Use `joint=False` only if the user explicitly
 asks for each property to be trimmed independently. Scatter records stay joint either way, so the
 scatter rows stay aligned.
 
@@ -414,18 +421,18 @@ enumerating the full spec, then wire the answer into the driver. Ask for:
    `iqr` (Tukey fences, robust — the default), `percentile` (fixed-fraction tail clip).
    (Box whiskers are independent of this: they always mark the 5th/95th percentile of the data
    left after rejection — `tk.BOX_WHIS`, overridable via `draw_boxes(whis=…)`.)
-3. **Scope**: `per_sample` (each sample trimmed on its own stats — default) or `pooled` (one
-   global cutoff across all cells).
-4. **Joint or independent**: `joint=True` (default — a paired cell outside any property's cutoff
+3. **Joint or independent**: `joint=True` (default — a paired cell outside any property's cutoff
    is dropped from all properties' plots) or `joint=False` (each property's ridges/boxes trimmed
    on its own cutoff only).
-5. **Log-space?** (`log=True`) — for log-normal mass/volume so the high tail isn't over-trimmed.
-6. **Method params** if they care — `mad thresh` (3.5), `iqr k` (1.5), `percentile lower/upper`
+4. **Log-space?** (`log=True`) — for log-normal mass/volume so the high tail isn't over-trimmed.
+5. **Method params** if they care — `mad thresh` (3.5), `iqr k` (1.5), `percentile lower/upper`
    (1/99).
+
+Do not ask about scope: fences are always per sample.
 
 Then add lines to the driver (and re-run):
 ```python
-spec = dict(method={"density": "mad", "mass": "iqr"}, scope="per_sample")
+spec = dict(method={"density": "mad", "mass": "iqr"})
 ifxm        = tk.reject_outliers(ifxm, **spec)
 ifxm_paired = tk.reject_outliers(ifxm_paired, **spec)
 coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])

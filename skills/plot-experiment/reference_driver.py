@@ -116,17 +116,18 @@ def main() -> None:
     print(f"  coulter samples: {len(coulter)} | ifxm samples: {len(ifxm)}")
 
     # --- Outlier rejection (Claude asks each run; data is loaded verbatim otherwise) -------
-    # Recommended default: Tukey fences, per sample, on mass/density/vol (+ coulter volume),
+    # Recommended default: Tukey fences (k=1.5) on mass/density/vol (+ coulter volume),
     # JOINT across props (default joint=True): a paired cell outside ANY prop's fence is dropped
     # from every plot, so all of a sample's plots show the same cells. Single pass — fences come
     # from the untrimmed cells. Unpaired mass-only / volume-only samples are trimmed on their one
     # prop. Apply the same spec to both iFXM record sets (they hold identical paired cells, so
-    # they get identical masks). method 'mad'|'iqr'|'percentile' (per-prop dict allowed);
-    # scope 'per_sample'|'pooled'; log=True for log-normal mass/volume. Delete if declined.
-    #   OUTLIER_SPEC = dict(method="iqr", props=["mass", "density", "vol"], scope="per_sample")
+    # they get identical masks). Fences are ALWAYS per sample, from each sample's own cells
+    # (no pooled option — CLAUDE.md "Cell selection rule"). method 'mad'|'iqr'|'percentile'
+    # (per-prop dict allowed); log=True for log-normal mass/volume. Delete if declined.
+    #   OUTLIER_SPEC = dict(method="iqr", props=["mass", "density", "vol"])
     #   ifxm        = tk.reject_outliers(ifxm, **OUTLIER_SPEC)
     #   ifxm_paired = tk.reject_outliers(ifxm_paired, **OUTLIER_SPEC)
-    #   coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"], scope="per_sample")
+    #   coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])
 
     # --- Processed-data export (default, iFXM): exactly the cells the plots show --------------
     # One sheet per sample (same sheet names), pair_cell_id + pair_mass_pg / pair_volume_fl /

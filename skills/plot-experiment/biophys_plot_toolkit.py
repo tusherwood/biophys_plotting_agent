@@ -595,9 +595,11 @@ def load_ifxm_paired(compiled_dir, *, sample_col="sample_name",
 
 # ---------------------------------------------------------------------------
 # Outlier rejection — OPT-IN. The loaders NEVER call these; the data is loaded verbatim (only
-# non-finite values removed, plus the gates for legacy xlsx files). Call reject_outliers yourself, per experiment or
-# per sample, to trim distributions for visualization. Each method derives keep-bounds (lo, hi)
-# from a reference array, so 'per_sample' vs 'pooled' is the same code with a different reference.
+# non-finite values removed, plus the gates for legacy xlsx files). Call reject_outliers yourself to
+# trim the cells every downstream plot / calculation / export uses. Cutoffs are ALWAYS computed per
+# sample, from that sample's own gated cells (repo rule, CLAUDE.md "Cell selection rule"):
+# perturbations shift whole samples, so a cutoff shared across samples would trim conditions
+# unevenly. There is deliberately no pooled option.
 # ---------------------------------------------------------------------------
 _OUTLIER_DEFAULTS = {
     "mad":        {"thresh": 3.5},          # modified z-score: |0.6745*(x-median)/MAD| <= thresh
@@ -691,8 +693,7 @@ def _mask_record(r, keep) -> dict:
 
 
 def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=False,
-                    scope="per_sample", log=False, params=None, bounds_from=None,
-                    verbose=False) -> list:
+                    log=False, params=None, verbose=False, scope=None) -> list:
     """Return NEW records with outliers removed from the selected props. OPT-IN — nothing is
     trimmed unless you call this; the returned list feeds straight into build_plan / autoplot /
     any combinator, so one call cleans every downstream plot.
@@ -711,21 +712,27 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
              False — trim each prop independently (load_ifxm_paired records stay joint regardless,
              so scatter rows stay aligned).
     paired : force the joint mask on every record (legacy flag; no longer needed).
-    scope  : 'per_sample' (bounds from each sample's own values; default) or 'pooled' (bounds from
-             every cell of that prop across all records — one global cutoff).
     log    : compute bounds in log-space (for log-normal mass/volume).
     params : method params applied globally (merged over the method defaults). For different params
              per prop, call reject_outliers once per props subset.
-    bounds_from : records to compute the cutoffs from instead of `records` (matched by sample for
-             'per_sample'; all of them for 'pooled'). Not needed with joint=True (both loaders give a
-             paired sample the same cells, so the same spec gives the same cutoffs). A sample
-             missing from bounds_from falls back to its own values.
     verbose: print how many cells/rows each sample dropped (rejection is never silent).
+    scope  : removed. Cutoffs are always computed per sample, from that sample's own (gated,
+             untrimmed) cells, so load_ifxm and load_ifxm_paired records trimmed with the same spec
+             hold identical cells. scope="per_sample" is accepted (with a note) so older drivers
+             still run; any other value raises.
 
     Records are copied (never mutated); `meta` and `cell_counts` are preserved, and each output
     record's `outlier_rejection` list gains a one-line description of this call (shown under the
     cell-count tables).
     """
+    if scope is not None:
+        if scope != "per_sample":
+            raise ValueError(
+                f"reject_outliers: scope={scope!r} is not supported — outlier cutoffs are always "
+                f"computed per sample, from each sample's own cells (see CLAUDE.md 'Cell selection "
+                f"rule'). Remove the scope argument.")
+        print("  note: reject_outliers(scope='per_sample') — scope is no longer an argument "
+              "(always per sample); remove it from the driver.")
     if not records:
         return records
     present = {k for r in records for k in r["props"]}
@@ -735,30 +742,11 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
     def meth(p):
         return method[p] if isinstance(method, dict) else method
 
-    desc = (", ".join(f"{p}: {meth(p)}" for p in sel) + f"; {scope}"
+    desc = (", ".join(f"{p}: {meth(p)}" for p in sel) + "; per_sample"
             + (("; joint across props (paired cells)" if joint or paired else
                 "; each prop independently") if len(sel) > 1 else "")
             + ("; log-space" if log else "")
             + (f"; {', '.join(f'{k}={v}' for k, v in kw.items())}" if kw else ""))
-
-    ref_recs = records if bounds_from is None else bounds_from
-    ref_by_sample = {r["sample"]: r for r in ref_recs}
-    pooled_ref = {}
-    if scope == "pooled":
-        for p in sel:
-            arrs = [np.asarray(r["props"].get(p, []), float) for r in ref_recs]
-            arrs = [a for a in arrs if a.size]
-            pooled_ref[p] = np.concatenate(arrs) if arrs else np.array([])
-
-    def ref_for(r, p):
-        """Reference values for r's prop p (None = r's own values)."""
-        if scope == "pooled":
-            return pooled_ref.get(p)
-        if bounds_from is None:
-            return None
-        src = ref_by_sample.get(r["sample"])
-        a = np.asarray(src["props"].get(p, []), float) if src else _EMPTY
-        return a if a.size else None
 
     out = []
     for r in records:
@@ -776,7 +764,7 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
                 a = np.asarray(r["props"].get(p, []), float)
                 if a.size != length:
                     continue  # e.g. empty vol (unpaired mass-only sample) — don't break the joint mask
-                keep &= outlier_mask(a, meth(p), log=log, ref=ref_for(r, p), **kw)
+                keep &= outlier_mask(a, meth(p), log=log, **kw)
             for p, a in r["props"].items():
                 a = np.asarray(a, float)
                 newprops[p] = a[keep] if a.size == length else a
@@ -795,7 +783,7 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
                 a = np.asarray(r["props"].get(p, []), float)
                 if a.size == 0:
                     continue
-                keep = outlier_mask(a, meth(p), log=log, ref=ref_for(r, p), **kw)
+                keep = outlier_mask(a, meth(p), log=log, **kw)
                 newprops[p] = a[keep]
                 if p in ids and np.asarray(ids[p]).size == a.size:
                     ids[p] = np.asarray(ids[p])[keep]

@@ -14,8 +14,10 @@ in this order:
 1. **Read** the cells from the compiled `experiment_data.xlsx` as written. They are already gated
    upstream by `compile_experiment.py`; the loaders only drop non-finite values.
 2. **Exclude outliers** using the user's specification. The default is Tukey fences (`iqr`,
-   k = 1.5), computed per sample from the gated cells, on every property the sample has (mass,
-   volume, density).
+   k = 1.5) on every property the sample has (mass, volume, density). Fences are **always**
+   computed per sample, from that sample's own gated cells; this is not an option. Never pool
+   cells across samples to set a cutoff: perturbations often shift a sample's whole
+   distribution, so a shared cutoff would trim some conditions far more than others.
 3. **Combine across properties.** For a sample with matched cells (a `pair_` block), keep a cell
    only if it passes the fence on every property. A cell rejected on any one property is removed
    from all of them, so the removed cells are the union of each property's rejections. Fences are
@@ -28,12 +30,15 @@ in this order:
 
 In code:
 - `reject_outliers(..., joint=True)` runs once on the loaded records.
+- `reject_outliers` has no pooled option (no `scope` argument; an old `scope="per_sample"` is
+  accepted with a note, anything else raises). Don't add one back.
 - Every record set built from the same xlsx (`load_ifxm` and `load_ifxm_paired`) must end up with
-  identical cells, including under `scope="pooled"`.
+  identical cells. Per-sample fences guarantee this.
 - New functions take the post-rejection records as input. They never re-read the xlsx for cell
   values and never apply exclusion of their own.
-- Any departure (no rejection, `joint=False`, a subset of properties, a different method) is made
-  only at the user's request and is recorded in the analysis notes.
+- Any departure the user may choose (no rejection, `joint=False`, a subset of properties, a
+  different method or k, log-space) is made only at the user's request and is recorded in the
+  analysis notes. Per-sample fences are not among these choices.
 
 ## After completing any change to this plugin
 
