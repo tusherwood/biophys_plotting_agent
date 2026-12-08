@@ -6,6 +6,35 @@ installed from `github.com/tru489/biophys_plotting_agent`). Slash commands and s
 working directory — editing files here has no effect on running sessions until that cache is
 refreshed.
 
+## Cell selection rule (applies to every analysis)
+
+Every plot, statistic, derived quantity and exported file uses one set of cells per sample, chosen
+in this order:
+
+1. **Read** the cells from the compiled `experiment_data.xlsx` as written. They are already gated
+   upstream by `compile_experiment.py`; the loaders only drop non-finite values.
+2. **Exclude outliers** using the user's specification. The default is Tukey fences (`iqr`,
+   k = 1.5), computed per sample from the gated cells, on every property the sample has (mass,
+   volume, density).
+3. **Combine across properties.** For a sample with matched cells (a `pair_` block), keep a cell
+   only if it passes the fence on every property. A cell rejected on any one property is removed
+   from all of them, so the removed cells are the union of each property's rejections. Fences are
+   computed once from the untrimmed cells (single pass). Samples with one property per cell
+   (mass-only or volume-only runs, Coulter) are trimmed on that property alone.
+4. **Use only those cells downstream.** That means every figure in every deck, the statistics,
+   population-level calculations (e.g. means of buoyant mass or volume), the processed-data xlsx
+   and the cropped image cache. A sample's mass, volume and density plots all show the same cells,
+   and its cell count matches them.
+
+In code:
+- `reject_outliers(..., joint=True)` runs once on the loaded records.
+- Every record set built from the same xlsx (`load_ifxm` and `load_ifxm_paired`) must end up with
+  identical cells, including under `scope="pooled"`.
+- New functions take the post-rejection records as input. They never re-read the xlsx for cell
+  values and never apply exclusion of their own.
+- Any departure (no rejection, `joint=False`, a subset of properties, a different method) is made
+  only at the user's request and is recorded in the analysis notes.
+
 ## After completing any change to this plugin
 
 Whenever a change here is finished (code, skill, or doc), update the local install so future
