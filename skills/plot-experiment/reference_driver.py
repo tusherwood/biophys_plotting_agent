@@ -253,7 +253,7 @@ def main() -> None:
     # --- D2O-paired dry properties (only with h2o + d2o pair groups) -----------------------------
     # One record per pair group from each run's plotted cells (after rejection): mean buoyant mass
     # in H2O and D2O, the H2O run's mean volume, the two medium densities -> tk.dry_properties
-    # (PROVISIONAL two-fluid model). Plotted by every grouping column (stats vs REFERENCES) and
+    # (two-fluid model). Plotted by every grouping column (stats vs REFERENCES) and
     # over time; the deck opens with the cell counts of the runs used.
     if ifxm_runs and tk.has_run_pairing(ifxm_runs):
         groups = tk.pair_groups(ifxm_runs, fluid_density=FLUID_DENSITY)

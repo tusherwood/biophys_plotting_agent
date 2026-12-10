@@ -25,7 +25,7 @@ Three layers, low -> high:
   * main_deck_records / pair_groups / dry_properties / dry_report
                       -> runs paired across media (the workbook's 'pairing' sheet): h2o-only main
                          figures, and population dry mass / volume / density / water content per
-                         h2o + d2o pair group in their own deck (dry_properties is PROVISIONAL).
+                         h2o + d2o pair group in their own deck (two-fluid model, dry_properties).
   * build_plan / render_plan / autoplot
                       -> high-level: infer a plot plan from the roles, show it, execute it.
 
@@ -2613,8 +2613,8 @@ def main_deck_records(records, keep=("h2o",)) -> list:
 
 
 def dry_properties(mb_h2o, mb_d2o, rho_h2o, rho_d2o, vol_total) -> dict:
-    """PROVISIONAL — the two-fluid water-exchange model, pending the user's calculation doc; every
-    dry-property number comes from this one function, so replace its body to change the method.
+    """The two-fluid water-exchange model (equations confirmed); every dry-property number
+    comes from this one function.
 
     Inputs (scalars or equal-shape arrays, e.g. bootstrap draws): population mean buoyant mass in
     H2O and in D2O media (pg), the two media densities (g/mL), the H2O run's mean cell volume (fL).

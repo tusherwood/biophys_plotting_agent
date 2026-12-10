@@ -185,7 +185,6 @@ run pairing groups runs of one biological sample measured in different media (`g
   `pair_` block) stops `pair_groups` with an error naming it. Ask the user for that run's density
   (g/mL) and put it in the driver's `FLUID_DENSITY` (`{"<sample>": ...}` or `{"d2o": ...}`). Never
   guess a density.
-- Say the dry-property calculation is provisional (see "D2O-paired dry properties" below).
 No extra question otherwise: the dry deck is made whenever there are h2o + d2o groups. Its stats
 use the same confirmed `REFERENCES`.
 
@@ -504,10 +503,10 @@ records **after** outlier rejection (CLAUDE.md "Cell selection rule"). Per group
   `category_mean_density`, then its `pair_media_density_g_per_mL`.
 
 `tk.dry_properties` turns these into dry mass, dry volume, dry density and water content (volume
-fraction). **It is PROVISIONAL**: the two-fluid exchange model (`V_dry = (m_h2o − m_d2o) /
+fraction). The calculation is the two-fluid exchange model (`V_dry = (m_h2o − m_d2o) /
 (ρ_d2o − ρ_h2o)`, `ρ_dry = (m_h2o·ρ_d2o − m_d2o·ρ_h2o) / (m_h2o − m_d2o)`, `m_dry = V_dry·ρ_dry`,
-water = `1 − V_dry/V_total`). The user will supply the exact calculation; it then replaces that one
-function's body. Say "provisional" whenever you describe these numbers.
+water = `1 − V_dry/V_total`). These equations are confirmed correct by the user; do not describe
+the numbers as provisional.
 
 Each group's 95% CI comes from bootstrapping cells within each run (2,000 draws; an imaged h2o
 run's mass and volume are drawn together). Group records carry the h2o run's meta, so they group,
