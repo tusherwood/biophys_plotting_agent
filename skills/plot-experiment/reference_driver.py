@@ -14,7 +14,8 @@ time column is used to order samples sequentially. Use the explicit combinators 
 main) for full control.
 
 Run it with the same Python env that has: numpy, pandas, matplotlib, openpyxl, python-pptx, Pillow,
-scipy (p-values; skipped with a warning without it) (+ pyarrow, and vqvae_cache_io.py beside the toolkit, when CROP_CACHE is on).
+scipy (p-values; skipped with a warning without it) (+ pyarrow, and vqvae_cache_io.py beside the toolkit, when CROP_CACHE is on;
+# + h5py, pyarrow and vit_cache_io.py when CROP_VIT_CACHE is on).
 """
 from pathlib import Path
 
@@ -69,6 +70,10 @@ PROCESSED_XLSX = OUT_ROOT / "processed_data" / f"{EXP_NAME}_processed.xlsx"
 # PROCESSED_XLSX (+ <stem>_metadata.parquet). Needs vqvae_cache_io.py copied next to the toolkit.
 CROP_CACHE      = False
 PROCESSED_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vqvae_cache.pt"
+# Optional (Claude asks each run): the compiled vision transformer cache (smr_vision bundle) cropped
+# to the same cells, as a dir beside PROCESSED_XLSX. Needs vit_cache_io.py copied next to the toolkit.
+CROP_VIT_CACHE      = False
+PROCESSED_VIT_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vit_cache"
 # Claude writes OUT_ROOT / f"{EXP_NAME}_analysis_notes.md" next to the deck (data structure +
 # plotting choices) so a future dataset can be analyzed the same way.
 
@@ -159,6 +164,10 @@ def main() -> None:
     # VAEImagingAnalysis' run_pipeline.py trains on (--data <processed_data dir>).
     if ifxm_runs and CROP_CACHE:
         tk.export_processed_cache(ifxm_runs, COMPILED_DIR, PROCESSED_CACHE)
+    # --- Cropped transformer cache (if the user said yes): those cells' frames, for smr_vision --
+    # Same records again. Writes PROCESSED_VIT_CACHE/ (hdf5 + parquet + samples.tsv [+ fl_strips.h5]).
+    if ifxm_runs and CROP_VIT_CACHE:
+        tk.export_processed_vit_cache(ifxm_runs, COMPILED_DIR, PROCESSED_VIT_CACHE)
 
     # --- iFXM: inspect the annotation schema, show the plan, run it -----------------------
     if ifxm:

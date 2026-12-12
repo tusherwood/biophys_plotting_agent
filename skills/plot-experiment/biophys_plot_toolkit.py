@@ -55,6 +55,7 @@ reject_outliers tags what it did, so cell_count_rows / render_cell_counts / save
 the per-sample cell counts at every stage.
 """
 import re
+import shutil
 import textwrap
 import zlib
 import numpy as np
@@ -394,6 +395,19 @@ def _read_block(xls, xlsx_path: Path, sheet_name, prefix, _sheet_cache=None) -> 
 
 _EMPTY = np.array([], dtype=float)
 
+# metadata column marking a stain sample: its FL channel held a cell stain (e.g. calcein) or
+# nothing instead of dextran, so it has no volume. Empty or "dextran" = a dextran sample.
+_FL_STAIN_COL = "meta_fl_stain"
+
+
+def _stain_of(row) -> str:
+    """The sample's stain ('' for a dextran sample, or when the workbook has no fl_stain column)."""
+    v = row.get(_FL_STAIN_COL) if hasattr(row, "get") else None
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return ""
+    v = str(v).strip()
+    return "" if not v or v.casefold() == "dextran" else v
+
 
 def _gate_clean(a, mask):
     """Apply a keep-mask (if lengths match) then drop non-finite. Empty arrays pass through."""
@@ -462,6 +476,15 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
 
         for _, r in meta.iterrows():
             pair = _read_block(xls, xlsx, r[skey], "pair", cache)
+            stain = _stain_of(r)
+            if stain:
+                # The FL channel held a cell stain, not dextran: no volume, so no density.
+                # Mass-only, whatever pair_ / vol_ blocks the sheet carries.
+                if pair is not None or _read_block(xls, xlsx, r[skey], "vol", cache) is not None:
+                    print(f"  note: {_get(r, sample_col, r[skey])} is a stain sample "
+                          f"({_FL_STAIN_COL} = {stain}): loaded as mass-only, its pair_ / vol_ "
+                          f"blocks ignored")
+                pair = None
             has_pair = pair is not None
             if has_pair:
                 missing = [c for c in (_PAIR_MASS, _PAIR_VOL, _PAIR_DENS) if c not in pair.columns]
@@ -545,7 +568,7 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
                 # Unpaired sample (mass-only / volume-only): fall back to the standalone blocks.
                 # Their cells aren't matched, so (legacy files) each block takes only its own gate.
                 massblk = _read_block(xls, xlsx, r[skey], "mass", cache)
-                volblk  = _read_block(xls, xlsx, r[skey], "vol", cache)
+                volblk  = None if stain else _read_block(xls, xlsx, r[skey], "vol", cache)
                 if massblk is None and volblk is None:
                     continue  # sample has no tabular iFXM data at all
 
@@ -577,13 +600,21 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
                 if vol.size:
                     counts.append(_cell_count("volume", _ungated("volume", vol.size),
                                               props["vol"].size, ["vol"]))
-                # Per-prop cell ids (vol only: mass_ rows have no imaged cell), aligned with
-                # props["vol"]; reject_outliers trims them with that prop. Used by
-                # export_processed (vol_cell_id) and export_processed_cache.
-                extra = {}
+                # Per-prop cell ids, aligned with their prop; reject_outliers trims them with
+                # it. vol: vol_cell_id. mass: mass_cell_id, the imaged cell matched to each SMR
+                # peak (NaN where none; newer compiles only). Used by export_processed and the
+                # crop / transformer cache exports.
+                ids, id_cols = {}, {}
                 if vol.size and _CELL_ID in volblk.columns:
-                    extra = {"prop_cell_id": {"vol": volblk[_CELL_ID].to_numpy()[ix_mask]},
-                             "prop_cell_id_column": {"vol": f"vol_{_CELL_ID}"}}
+                    ids["vol"] = volblk[_CELL_ID].to_numpy()[ix_mask]
+                    id_cols["vol"] = f"vol_{_CELL_ID}"
+                if mass.size and _CELL_ID in massblk.columns:
+                    ids["mass"] = pd.to_numeric(massblk[_CELL_ID], errors="coerce") \
+                        .to_numpy(float)[bm_mask]
+                    id_cols["mass"] = f"mass_{_CELL_ID}"
+                extra = {"prop_cell_id": ids, "prop_cell_id_column": id_cols} if ids else {}
+                if stain:
+                    extra["fl_stain"] = stain
             recs.append({"sample": sample, "props": props, "meta": meta_bag,
                          "cell_counts": counts, "sheet": r[skey], "columns": columns,
                          **extra})
@@ -3497,11 +3528,17 @@ _CACHE_PARQUET = "concat_vqvae_cache_metadata.parquet"
 def _record_cell_ids(r):
     """The per-sample integer ids of a load_ifxm record's kept cells, or None if it has none
     (paired: `cell_id`, row-aligned with the props; unpaired volume-only: prop_cell_id['vol'];
+    stain sample: prop_cell_id['mass'], the imaged cells matched to its kept SMR peaks; other
     mass-only samples have no imaged cells)."""
+    pid = r.get("prop_cell_id") or {}
     if "cell_id" in r:
         ids = r["cell_id"]
+    elif "vol" in pid:
+        ids = pid["vol"]
+    elif r.get("fl_stain"):
+        ids = pid.get("mass")
     else:
-        ids = (r.get("prop_cell_id") or {}).get("vol")
+        ids = None
     if ids is None:
         return None
     ids = np.asarray(ids, float)
@@ -3542,21 +3579,8 @@ def export_processed_cache(records, compiled_dir, out_pt) -> Path | None:
     out_pt = Path(out_pt)
     pq_out = out_pt.with_name(out_pt.stem + "_metadata.parquet")
 
-    meta = pd.read_excel(xlsx, sheet_name="metadata")
-    skey = "sheet_name" if "sheet_name" in meta.columns else "sample_name"
-    sample_of = dict(zip(meta[skey].astype(str), meta["sample_name"].astype(str)))
-
-    # kept cell ids per compiled sample_name (union, should records repeat a sample)
-    wanted: dict[str, set] = {}
-    for r in records:
-        ids = _record_cell_ids(r)
-        sample = sample_of.get(str(r.get("sheet")), str(r.get("sample")))
-        if ids is None:
-            if r.get("props", {}).get("vol", _EMPTY).size:
-                print(f"  [warn] {sample}: no per-cell ids in its block (older workbook?); its "
-                      f"crops are left out")
-            continue
-        wanted.setdefault(sample, set()).update(ids.tolist())
+    # kept cell ids per compiled sample_name
+    wanted = _wanted_cell_ids(records, xlsx)
 
     names = pq.ParquetFile(str(pq_in)).schema_arrow.names
     key = "cell_id_source" if "cell_id_source" in names else "cell_id"
@@ -3588,6 +3612,105 @@ def export_processed_cache(records, compiled_dir, out_pt) -> Path | None:
     shape_txt = ", ".join(f"{k} {v}" for k, v in shapes.items())
     print(f"  cropped cache: {int(keep.sum()):,} crops ({shape_txt}) -> {out_pt}")
     return out_pt
+
+
+def _wanted_cell_ids(records, xlsx) -> dict:
+    """{compiled sample_name: set of kept per-sample cell ids} over load_ifxm records (union,
+    should records repeat a sample). Warns for imaged samples whose block has no ids."""
+    meta = pd.read_excel(xlsx, sheet_name="metadata")
+    skey = "sheet_name" if "sheet_name" in meta.columns else "sample_name"
+    sample_of = dict(zip(meta[skey].astype(str), meta["sample_name"].astype(str)))
+    wanted: dict[str, set] = {}
+    for r in records:
+        ids = _record_cell_ids(r)
+        sample = sample_of.get(str(r.get("sheet")), str(r.get("sample")))
+        if ids is None:
+            if r.get("props", {}).get("vol", _EMPTY).size:
+                print(f"  [warn] {sample}: no per-cell ids in its block (older workbook?); its "
+                      f"cells are left out")
+            elif r.get("fl_stain"):
+                print(f"  [warn] {sample}: stain sample without mass_cell_id (compiled before "
+                      f"it was written; recompile); its cells are left out")
+            continue
+        wanted.setdefault(sample, set()).update(ids.tolist())
+    return wanted
+
+
+def export_processed_vit_cache(records, compiled_dir, out_dir) -> Path | None:
+    """Write the vision transformer cache (smr_vision bundle) cropped to the plotted cells:
+    only the frames of cells kept in `records`, so smr_vision sees exactly the cells of the
+    figures, statistics and processed xlsx (gated upstream, finite, joint outlier rejection).
+    Pass the SAME load_ifxm records given to export_processed, after reject_outliers.
+
+    Reads compile_experiment.py's `<experiment>_vit_cache/` from `compiled_dir` and writes a
+    bundle of the same layout to `out_dir` (a dir, replaced if it exists): the
+    `<experiment>_CELLGROUPED.hdf5` + `_metadata.parquet` (same names as the source, so
+    `smr_vision init <run> --hdf5 <out_dir>/<experiment>_CELLGROUPED.hdf5` works as on the
+    compiled one), samples.tsv, and fl_strips.h5 if the source has it. A frame is kept iff its
+    (`sample_name`, `cell_id_source`) is a kept cell of `records`: a paired sample's pair_cell_id,
+    a volume-only sample's vol_cell_id, a stain sample's mass_cell_id (the imaged cells matched to
+    its kept SMR peaks; it is trimmed on mass alone). frame_index is renumbered (the source's is
+    kept as frame_index_compiled in the parquet); cell / peak ids are unchanged. Samples absent
+    from `records` lose all their frames and leave samples.tsv.
+
+    Streamed (vit_cache_io.py, which must sit next to this file — copy it into the analysis dir
+    with the toolkit). Needs h5py and pyarrow. Returns `out_dir`, or None (with a note) when the
+    compiled dir has no transformer cache."""
+    try:
+        import vit_cache_io as vti
+    except ImportError as exc:
+        raise ImportError(
+            f"export_processed_vit_cache needs h5py, pyarrow and vit_cache_io.py next to the "
+            f"toolkit (copy it from the plugin's skills/plot-experiment/ dir): {exc}") from exc
+
+    xlsx = _open_ifxm_xlsx(compiled_dir)
+    bundle = vti.find_bundle(xlsx.parent)
+    if bundle is None:
+        print(f"  note: no vision transformer cache in {xlsx.parent.name} (compiled with "
+              f"--no-vit?); nothing to crop")
+        return None
+    out_dir = Path(out_dir)
+    wanted = _wanted_cell_ids(records, xlsx)
+
+    fc = vti.frame_cells(bundle)
+    samples = fc["sample_name"].astype(str).to_numpy(dtype=object)
+    cids = fc["cell_id_source"].to_numpy()
+    keep = np.zeros(len(fc), bool)
+    print(f"  transformer cache: {bundle.name} ({len(fc):,} frames, "
+          f"{vti.bundle_bytes(bundle) / 1e9:.1f} GB) -> {out_dir}")
+    for sample in dict.fromkeys(samples):
+        rows = samples == sample
+        n_cells_src = len(np.unique(cids[rows]))
+        want = wanted.get(sample)
+        if not want:
+            print(f"    {sample}: not in the plotted records, all {n_cells_src:,} cells "
+                  f"({int(rows.sum()):,} frames) dropped")
+            continue
+        hit = np.isin(cids[rows].astype(np.int64), np.fromiter(want, np.int64))
+        keep[np.flatnonzero(rows)[hit]] = True
+        n_cells = len(np.unique(cids[rows][hit]))
+        absent = len(want) - n_cells
+        print(f"    {sample}: {n_cells:,}/{n_cells_src:,} cells, "
+              f"{int(hit.sum()):,}/{int(rows.sum()):,} frames kept"
+              + (f" ({absent:,} plotted cells are not in the cache)" if absent else ""))
+    missing = sorted(set(wanted) - set(samples.tolist()))
+    if missing:
+        print(f"  [note] plotted samples not in the transformer cache: {missing}")
+    if not keep.any():
+        print("  [warn] no plotted cell is in the transformer cache; nothing written")
+        return None
+
+    need = vti.bundle_bytes(bundle) * keep.mean() * 1.05
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(out_dir.parent).free
+    if need > free:
+        raise OSError(f"the cropped transformer cache needs ~{need / 1e9:.1f} GB, "
+                      f"{out_dir.parent} has {free / 1e9:.1f} GB free")
+    res = vti.filter_bundle(bundle, keep, out_dir, log=print)
+    print(f"  cropped transformer cache: {len(res['samples'])} samples, {res['cells']:,} cells, "
+          f"{res['frames']:,} frames" + (f", {res['strips']:,} FL strips" if res["strips"] else "")
+          + f" ({vti.bundle_bytes(out_dir) / 1e9:.1f} GB) -> {out_dir}")
+    return out_dir
 
 
 # ---------------------------------------------------------------------------

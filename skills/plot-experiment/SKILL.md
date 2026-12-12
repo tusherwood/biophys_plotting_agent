@@ -31,6 +31,8 @@ Bundled files (reference via `${CLAUDE_PLUGIN_ROOT}/skills/plot-experiment/`):
 - `reference_driver.py` — the driver template you adapt.
 - `vqvae_cache_io.py` — torch-free crop-cache row selection behind `tk.export_processed_cache`
   (copied into the analysis dir only when the user wants the cropped image cache).
+- `vit_cache_io.py` — streamed frame selection on the vision transformer cache behind
+  `tk.export_processed_vit_cache` (copied into the analysis dir only when the user wants it cropped).
 - `references/data_schema.md` — the exact xlsx/csv/metadata schema + role table. **Read it first.**
 - `references/analysis_notes_template.md` — outline for the per-analysis notes file (step 6).
 
@@ -171,6 +173,17 @@ the gated cells). Options: **yes** / **no**; say the output is a second copy of 
 "Cropped crop cache" below); a past analysis's answer (step 0) is the suggested option. Skip the
 question when there is no cache, and say so in the plan.
 
+**Crop the vision transformer cache — ask every run that has one (hard requirement).** Same rule,
+same `AskUserQuestion` call, for the smr_vision bundle: if the `*_compiled/` dir holds
+`<experiment>_vit_cache/`, ask whether to also write it cropped to the plotted cells. Options:
+**yes** / **no**; say the output is a second copy of the kept frames (size ≈ the compiled bundle ×
+fraction of frames kept, often many GB; give the source size). Stain samples (`meta_fl_stain` set
+and not `dextran`) are mass-only, so they are trimmed on mass alone and their kept cells are the
+imaged ones matched to kept SMR peaks (`mass_cell_id`); a workbook compiled before that column
+existed has none, and their cells are then left out with a warning (recompile to fix). A yes sets
+`CROP_VIT_CACHE = True` (see "Cropped transformer cache" below); a past analysis's answer is the
+suggested option. Skip the question when there is no bundle, and say so in the plan.
+
 **D2O-paired runs — when `experiment_data.xlsx` has a `pairing` sheet.** The analysis wizard's
 run pairing groups runs of one biological sample measured in different media (`group_id`,
 `run_type` h2o / d2o / optiprep). The loaders put these in every record's meta as `pair_group` and
@@ -217,7 +230,7 @@ loudly rather than silently falling back.
    `${CLAUDE_PLUGIN_ROOT}/skills/plot-experiment/biophys_plot_toolkit.py` (keeps each analysis
    self-contained, git-committable, reproducible independent of the plugin install). When the user
    asked for the cropped image cache, also copy `vqvae_cache_io.py` from the same dir (the toolkit
-   imports it only for that).
+   imports it only for that); for the cropped transformer cache, `vit_cache_io.py`.
 2. Adapt `reference_driver.py` into that dir: set `EXP_NAME`, `COMPILED_DIR` (iFXM) and/or
    `COULTER_DIR` (Coulter, `None` if absent), `FIG_DIR`, `PPTX_OUT`, and set
    `ROLE_OVERRIDES` to the choices the user made in step 2 (resolving every `[CONFIRM]`) and
@@ -486,6 +499,24 @@ VAEImagingAnalysis' `run_pipeline.py --data <processed_data dir>` looks for, and
 workbook beside it supplies the explorer's `meta_*` coloring. Torch-free and streamed (memory stays
 flat), via `vqvae_cache_io.py`, which must be copied into the analysis dir with the toolkit; needs
 `pyarrow`. A compiled dir with no cache prints a note and writes nothing.
+
+**Cropped transformer cache (asked in step 2; `CROP_VIT_CACHE = True` on a yes).** After
+`export_processed`, `tk.export_processed_vit_cache(ifxm, COMPILED_DIR, PROCESSED_VIT_CACHE)` writes
+`processed_data/<EXP_NAME>_vit_cache/`: the compiled smr_vision bundle (`<experiment>_vit_cache/`)
+keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
+`export_processed`, after rejection. A frame is kept iff its (`sample_name`, `cell_id_source`) is a
+plotted cell: `pair_cell_id` (paired), `vol_cell_id` (volume-only) or `mass_cell_id` (stain
+samples), so every frame of a kept cell is kept. In the hdf5, `images/*` and `meta/frames` are cut
+to those frames, every table with a `cell_id` (`analysis/*/cells`, peaks, `analysis/external/cells`)
+to those cells; `frame_index` is renumbered (the parquet keeps the source's as
+`frame_index_compiled`), cell and peak ids are unchanged; `samples.tsv` and the root
+`merged_from_*` attrs lose samples with nothing kept; `fl_strips.h5` keeps the kept frames' strips.
+File names are the source's, so `smr_vision init <run> --hdf5
+processed_data/<EXP_NAME>_vit_cache/<experiment>_CELLGROUPED.hdf5` works as on the compiled one.
+It prints cells and frames kept per sample, refuses if the disk lacks room, writes via a `.partial`
+dir, and runs the bundle's own consistency check before renaming it into place. Streamed (memory
+stays flat), via `vit_cache_io.py`, copied into the analysis dir with the toolkit; needs `h5py` and
+`pyarrow`. A compiled dir with no bundle prints a note and writes nothing.
 
 Notes: always clean both iFXM record sets with the same spec. `load_ifxm_paired` records are
 always trimmed jointly, even with `joint=False`, so scatter rows stay aligned. `verbose=True`

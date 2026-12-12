@@ -11,6 +11,7 @@ dependencies:
   - pillow
   - scipy     # statistics: Welch p-values (compare_to_reference)
   - pyarrow   # export_processed_cache: reading/writing the crop cache's metadata parquet
+  - h5py      # export_processed_vit_cache: the vision transformer cache's hdf5
   - pip
   - pip:
     - python-pptx

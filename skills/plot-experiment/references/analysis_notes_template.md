@@ -45,6 +45,7 @@ any sample with has_gate = False (compiled ungated) or an unusually large drop. 
   method (two-fluid model, or the user's doc — name it); stats reference — or no
   `pairing` sheet
 - Cropped image cache (`processed_data/<EXP_NAME>_vqvae_cache.pt` + `_metadata.parquet`): yes (crops / cells kept) / no / no cache in the compiled dir
+- Cropped transformer cache (`processed_data/<EXP_NAME>_vit_cache/`): yes (frames / cells kept per sample) / no / no bundle in the compiled dir
 
 ## Customizations & data handling
 - Outlier rejection: none / `reject_outliers(...)` spec

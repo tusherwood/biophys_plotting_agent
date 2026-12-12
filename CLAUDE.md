@@ -22,11 +22,11 @@ in this order:
    only if it passes the fence on every property. A cell rejected on any one property is removed
    from all of them, so the removed cells are the union of each property's rejections. Fences are
    computed once from the untrimmed cells (single pass). Samples with one property per cell
-   (mass-only or volume-only runs, Coulter) are trimmed on that property alone.
+   (mass-only or volume-only runs, stain samples, Coulter) are trimmed on that property alone.
 4. **Use only those cells downstream.** That means every figure in every deck, the statistics,
    population-level calculations (e.g. means of buoyant mass or volume), the processed-data xlsx
-   and the cropped image cache. A sample's mass, volume and density plots all show the same cells,
-   and its cell count matches them.
+   and the cropped image caches (VQ-VAE crops and the vision transformer bundle). A sample's
+   mass, volume and density plots all show the same cells, and its cell count matches them.
 
 In code:
 - `reject_outliers(..., joint=True)` runs once on the loaded records.

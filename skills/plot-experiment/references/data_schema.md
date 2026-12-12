@@ -22,6 +22,10 @@ one half):
 │                                   #   (+ 'pairing' if runs were paired across media)
 ├── concat_vqvae_cache.pt           # per-frame crop images (NOT needed for these plots)
 ├── concat_vqvae_cache_metadata.parquet  # one row per crop; see "Per-cell ids" below
+├── <experiment>_vit_cache/         # vision transformer (smr_vision) bundle (NOT needed for plots):
+│                                   #   <experiment>_CELLGROUPED.hdf5 + _metadata.parquet (one row
+│                                   #   per frame, sample_name + cell_id_source), samples.tsv,
+│                                   #   fl_strips.h5 (stain samples only)
 └── {sheet}_pair_overflow.csv       # only if a paired block exceeded Excel's row limit
                                     # (older compiles had an images.h5 instead of the crop cache)
 
@@ -301,6 +305,14 @@ cache cut to the crops of the cells in the records it is given (the same records
 `export_processed`), matched per sample on `cell_id_source` (or `cell_id` on older compiles) against
 those `cell_id` / `prop_cell_id["vol"]` arrays. Every tensor is kept; parquet row i is still tensor
 row i, `cache_row` is renumbered and the compiled row is kept as `cache_row_compiled`.
+
+**Cropped transformer cache (iFXM, asked each run).** `export_processed_vit_cache` writes
+`processed_data/<exp>_vit_cache/`, the compiled `<experiment>_vit_cache/` bundle cut to the frames
+of the same cells, matched per sample on the parquet's `cell_id_source`. Stain samples
+(`meta_fl_stain` set, not `dextran`) load as mass-only — any pair_ / vol_ block is ignored — and
+their records carry `prop_cell_id["mass"]` from the MASS block's `mass_cell_id` (the imaged cell
+matched to each SMR peak, NaN where none; written by compiles from 2026-12 on), so their frames are
+cut on mass alone.
 
 - `datatype` ∈ {`coulter`, `ifxm`}
 - `prop` ∈ {`volume`} (coulter) / {`mass`, `density`, `vol`} (ifxm)
