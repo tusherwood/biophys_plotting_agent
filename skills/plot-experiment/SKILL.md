@@ -174,15 +174,20 @@ the gated cells). Options: **yes** / **no**; say the output is a second copy of 
 question when there is no cache, and say so in the plan.
 
 **Crop the vision transformer cache — ask every run that has one (hard requirement).** Same rule,
-same `AskUserQuestion` call, for the smr_vision bundle: if the `*_compiled/` dir holds
-`<experiment>_vit_cache/`, ask whether to also write it cropped to the plotted cells. Options:
+same `AskUserQuestion` call, for the smr_vision bundle `<experiment>_vit_cache/`. Look for it in
+`COMPILED_DIR` first; analysis data dirs are often copies made without it, so also look in the
+`*_compiled` dir it was copied from (the raw-data location the project's CLAUDE.md or the past
+analysis notes name, e.g. the newest `*_compiled` under the experiment's raw-data dir). Use a
+bundle found outside `COMPILED_DIR` only if the `experiment_data.xlsx` beside it is identical to
+`COMPILED_DIR`'s (the export checks this and refuses otherwise); set `VIT_CACHE_SRC` to it and
+name its path in the plan. If a bundle exists, ask whether to also write it cropped to the plotted cells. Options:
 **yes** / **no**; say the output is a second copy of the kept frames (size ≈ the compiled bundle ×
 fraction of frames kept, often many GB; give the source size). Stain samples (`meta_fl_stain` set
 and not `dextran`) are mass-only, so they are trimmed on mass alone and their kept cells are the
 imaged ones matched to kept SMR peaks (`mass_cell_id`); a workbook compiled before that column
 existed has none, and their cells are then left out with a warning (recompile to fix). A yes sets
 `CROP_VIT_CACHE = True` (see "Cropped transformer cache" below); a past analysis's answer is the
-suggested option. Skip the question when there is no bundle, and say so in the plan.
+suggested option. Skip the question when there is no bundle in either place, and say so in the plan.
 
 **D2O-paired runs — when `experiment_data.xlsx` has a `pairing` sheet.** The analysis wizard's
 run pairing groups runs of one biological sample measured in different media (`group_id`,
@@ -501,9 +506,9 @@ flat), via `vqvae_cache_io.py`, which must be copied into the analysis dir with 
 `pyarrow`. A compiled dir with no cache prints a note and writes nothing.
 
 **Cropped transformer cache (asked in step 2; `CROP_VIT_CACHE = True` on a yes).** After
-`export_processed`, `tk.export_processed_vit_cache(ifxm, COMPILED_DIR, PROCESSED_VIT_CACHE)` writes
-`processed_data/<EXP_NAME>_vit_cache/`: the compiled smr_vision bundle (`<experiment>_vit_cache/`)
-keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
+`export_processed`, `tk.export_processed_vit_cache(ifxm, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)`
+writes `<experiment>_vit_cache_outlier-rejected/` **beside the source bundle** (in its `*_compiled`
+dir, not in `processed_data/`; `out_dir=` overrides): the smr_vision bundle keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
 `export_processed`, after rejection. A frame is kept iff its (`sample_name`, `cell_id_source`) is a
 plotted cell: `pair_cell_id` (paired), `vol_cell_id` (volume-only) or `mass_cell_id` (stain
 samples), so every frame of a kept cell is kept. In the hdf5, `images/*` and `meta/frames` are cut
@@ -512,7 +517,9 @@ to those cells; `frame_index` is renumbered (the parquet keeps the source's as
 `frame_index_compiled`), cell and peak ids are unchanged; `samples.tsv` and the root
 `merged_from_*` attrs lose samples with nothing kept; `fl_strips.h5` keeps the kept frames' strips.
 File names are the source's, so `smr_vision init <run> --hdf5
-processed_data/<EXP_NAME>_vit_cache/<experiment>_CELLGROUPED.hdf5` works as on the compiled one.
+<...>_compiled/<experiment>_vit_cache_outlier-rejected/<experiment>_CELLGROUPED.hdf5` works as on
+the compiled one. The name says outlier-rejected even when rejection was declined (then it is the
+plotted, gated cells); the analysis notes record which.
 It prints cells and frames kept per sample, refuses if the disk lacks room, writes via a `.partial`
 dir, and runs the bundle's own consistency check before renaming it into place. Streamed (memory
 stays flat), via `vit_cache_io.py`, copied into the analysis dir with the toolkit; needs `h5py` and

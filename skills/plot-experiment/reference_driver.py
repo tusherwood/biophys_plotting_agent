@@ -71,9 +71,12 @@ PROCESSED_XLSX = OUT_ROOT / "processed_data" / f"{EXP_NAME}_processed.xlsx"
 CROP_CACHE      = False
 PROCESSED_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vqvae_cache.pt"
 # Optional (Claude asks each run): the compiled vision transformer cache (smr_vision bundle) cropped
-# to the same cells, as a dir beside PROCESSED_XLSX. Needs vit_cache_io.py copied next to the toolkit.
-CROP_VIT_CACHE      = False
-PROCESSED_VIT_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vit_cache"
+# to the same cells. VIT_CACHE_SRC is the source bundle (its <experiment>_vit_cache/ dir, or the
+# *_compiled dir holding it), e.g. the raw-data compile when COMPILED_DIR is a copy without it;
+# None = look in COMPILED_DIR. The crop is written beside it as <bundle>_outlier-rejected/.
+# Needs vit_cache_io.py copied next to the toolkit.
+CROP_VIT_CACHE = False
+VIT_CACHE_SRC  = None
 # Claude writes OUT_ROOT / f"{EXP_NAME}_analysis_notes.md" next to the deck (data structure +
 # plotting choices) so a future dataset can be analyzed the same way.
 
@@ -165,9 +168,10 @@ def main() -> None:
     if ifxm_runs and CROP_CACHE:
         tk.export_processed_cache(ifxm_runs, COMPILED_DIR, PROCESSED_CACHE)
     # --- Cropped transformer cache (if the user said yes): those cells' frames, for smr_vision --
-    # Same records again. Writes PROCESSED_VIT_CACHE/ (hdf5 + parquet + samples.tsv [+ fl_strips.h5]).
+    # Same records again. Writes <source bundle>_outlier-rejected/ beside the source bundle
+    # (hdf5 + parquet + samples.tsv [+ fl_strips.h5]).
     if ifxm_runs and CROP_VIT_CACHE:
-        tk.export_processed_vit_cache(ifxm_runs, COMPILED_DIR, PROCESSED_VIT_CACHE)
+        tk.export_processed_vit_cache(ifxm_runs, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)
 
     # --- iFXM: inspect the annotation schema, show the plan, run it -----------------------
     if ifxm:

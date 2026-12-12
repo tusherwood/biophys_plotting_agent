@@ -3636,14 +3636,24 @@ def _wanted_cell_ids(records, xlsx) -> dict:
     return wanted
 
 
-def export_processed_vit_cache(records, compiled_dir, out_dir) -> Path | None:
+VIT_CROPPED_SUFFIX = "_outlier-rejected"   # <source bundle>_outlier-rejected/, beside the source
+
+
+def export_processed_vit_cache(records, compiled_dir, out_dir=None, *,
+                               vit_cache=None) -> Path | None:
     """Write the vision transformer cache (smr_vision bundle) cropped to the plotted cells:
     only the frames of cells kept in `records`, so smr_vision sees exactly the cells of the
     figures, statistics and processed xlsx (gated upstream, finite, joint outlier rejection).
     Pass the SAME load_ifxm records given to export_processed, after reject_outliers.
 
-    Reads compile_experiment.py's `<experiment>_vit_cache/` from `compiled_dir` and writes a
-    bundle of the same layout to `out_dir` (a dir, replaced if it exists): the
+    The source bundle is `vit_cache` (the `<experiment>_vit_cache/` dir itself, or the
+    `*_compiled` dir holding it, e.g. the raw-data compile on the local drive when the analysis
+    data dir is a copy without it); default: the one in `compiled_dir`. Its compile must be the
+    one the records came from: when the bundle's folder holds an experiment_data.xlsx, it must be
+    byte-identical to `compiled_dir`'s, else this raises. `out_dir` defaults to
+    `<source bundle>_outlier-rejected/` beside the source bundle.
+
+    Writes a bundle of the same layout to `out_dir` (a dir, replaced if it exists): the
     `<experiment>_CELLGROUPED.hdf5` + `_metadata.parquet` (same names as the source, so
     `smr_vision init <run> --hdf5 <out_dir>/<experiment>_CELLGROUPED.hdf5` works as on the
     compiled one), samples.tsv, and fl_strips.h5 if the source has it. A frame is kept iff its
@@ -3663,13 +3673,31 @@ def export_processed_vit_cache(records, compiled_dir, out_dir) -> Path | None:
             f"export_processed_vit_cache needs h5py, pyarrow and vit_cache_io.py next to the "
             f"toolkit (copy it from the plugin's skills/plot-experiment/ dir): {exc}") from exc
 
+    import filecmp
+
     xlsx = _open_ifxm_xlsx(compiled_dir)
-    bundle = vti.find_bundle(xlsx.parent)
+    if vit_cache is None:
+        bundle = vti.find_bundle(xlsx.parent)
+    else:
+        src = Path(vit_cache)
+        if not src.is_dir():
+            raise FileNotFoundError(f"vit_cache {src} is not a directory")
+        bundle = src if src.name.endswith(vti.BUNDLE_SUFFIX) else vti.find_bundle(src)
     if bundle is None:
-        print(f"  note: no vision transformer cache in {xlsx.parent.name} (compiled with "
-              f"--no-vit?); nothing to crop")
+        where = xlsx.parent if vit_cache is None else Path(vit_cache)
+        print(f"  note: no vision transformer cache in {where} (compiled with --no-vit, or "
+              f"not copied there; pass vit_cache=<its path>); nothing to crop")
         return None
-    out_dir = Path(out_dir)
+    sibling = bundle.parent / "experiment_data.xlsx"
+    if sibling.is_file() and sibling.resolve() != xlsx.resolve() and \
+            not filecmp.cmp(sibling, xlsx, shallow=False):
+        raise ValueError(
+            f"{bundle} belongs to a different compile: its {sibling} differs from the plotted "
+            f"{xlsx}. Point vit_cache at the bundle of the compile the records came from.")
+    out_dir = Path(out_dir) if out_dir is not None else \
+        bundle.with_name(bundle.name + VIT_CROPPED_SUFFIX)
+    if out_dir.resolve() == bundle.resolve():
+        raise ValueError(f"out_dir is the source bundle itself ({bundle})")
     wanted = _wanted_cell_ids(records, xlsx)
 
     fc = vti.frame_cells(bundle)

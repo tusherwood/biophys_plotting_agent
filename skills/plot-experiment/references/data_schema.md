@@ -307,7 +307,8 @@ those `cell_id` / `prop_cell_id["vol"]` arrays. Every tensor is kept; parquet ro
 row i, `cache_row` is renumbered and the compiled row is kept as `cache_row_compiled`.
 
 **Cropped transformer cache (iFXM, asked each run).** `export_processed_vit_cache` writes
-`processed_data/<exp>_vit_cache/`, the compiled `<experiment>_vit_cache/` bundle cut to the frames
+`<experiment>_vit_cache_outlier-rejected/` beside the source bundle (`vit_cache=`, default the one in
+the compiled dir; its sibling experiment_data.xlsx must match the plotted one), the bundle cut to the frames
 of the same cells, matched per sample on the parquet's `cell_id_source`. Stain samples
 (`meta_fl_stain` set, not `dextran`) load as mass-only — any pair_ / vol_ block is ignored — and
 their records carry `prop_cell_id["mass"]` from the MASS block's `mass_cell_id` (the imaged cell
