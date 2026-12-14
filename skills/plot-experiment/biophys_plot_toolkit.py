@@ -3647,8 +3647,9 @@ def export_processed_vit_cache(records, compiled_dir, out_dir=None, *,
     Pass the SAME load_ifxm records given to export_processed, after reject_outliers.
 
     The source bundle is `vit_cache` (the `<experiment>_vit_cache/` dir itself, or the
-    `*_compiled` dir holding it, e.g. the raw-data compile on the local drive when the analysis
-    data dir is a copy without it); default: the one in `compiled_dir`. Its compile must be the
+    `*_compiled` dir holding it): normally the raw-data compile on the local D drive, cropped in
+    place there, since the analysis data dir (Dropbox) holds no copy of it; default: the one in
+    `compiled_dir`, if it has one. Its compile must be the
     one the records came from: when the bundle's folder holds an experiment_data.xlsx, it must be
     byte-identical to `compiled_dir`'s, else this raises. `out_dir` defaults to
     `<source bundle>_outlier-rejected/` beside the source bundle.
@@ -3686,7 +3687,7 @@ def export_processed_vit_cache(records, compiled_dir, out_dir=None, *,
     if bundle is None:
         where = xlsx.parent if vit_cache is None else Path(vit_cache)
         print(f"  note: no vision transformer cache in {where} (compiled with --no-vit, or "
-              f"not copied there; pass vit_cache=<its path>); nothing to crop")
+              f"not copied there; pass vit_cache=<its D:\\raw_data\\... path>); nothing to crop")
         return None
     sibling = bundle.parent / "experiment_data.xlsx"
     if sibling.is_file() and sibling.resolve() != xlsx.resolve() and \

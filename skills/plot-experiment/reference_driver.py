@@ -71,9 +71,9 @@ PROCESSED_XLSX = OUT_ROOT / "processed_data" / f"{EXP_NAME}_processed.xlsx"
 CROP_CACHE      = False
 PROCESSED_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vqvae_cache.pt"
 # Optional (Claude asks each run): the compiled vision transformer cache (smr_vision bundle) cropped
-# to the same cells. VIT_CACHE_SRC is the source bundle (its <experiment>_vit_cache/ dir, or the
-# *_compiled dir holding it), e.g. the raw-data compile when COMPILED_DIR is a copy without it;
-# None = look in COMPILED_DIR. The crop is written beside it as <bundle>_outlier-rejected/.
+# to the same cells. VIT_CACHE_SRC is the source bundle in the raw-data compile on the D drive
+# (D:\raw_data\<name>\...\*_compiled, or its <experiment>_vit_cache/ dir); the cache is never copied
+# into the Dropbox data dir. The crop is written in place, beside it, as <bundle>_outlier-rejected/.
 # Needs vit_cache_io.py copied next to the toolkit.
 CROP_VIT_CACHE = False
 VIT_CACHE_SRC  = None

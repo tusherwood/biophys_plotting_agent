@@ -174,20 +174,24 @@ the gated cells). Options: **yes** / **no**; say the output is a second copy of 
 question when there is no cache, and say so in the plan.
 
 **Crop the vision transformer cache — ask every run that has one (hard requirement).** Same rule,
-same `AskUserQuestion` call, for the smr_vision bundle `<experiment>_vit_cache/`. Look for it in
-`COMPILED_DIR` first; analysis data dirs are often copies made without it, so also look in the
-`*_compiled` dir it was copied from (the raw-data location the project's CLAUDE.md or the past
-analysis notes name, e.g. the newest `*_compiled` under the experiment's raw-data dir). Use a
-bundle found outside `COMPILED_DIR` only if the `experiment_data.xlsx` beside it is identical to
-`COMPILED_DIR`'s (the export checks this and refuses otherwise); set `VIT_CACHE_SRC` to it and
-name its path in the plan. If a bundle exists, ask whether to also write it cropped to the plotted cells. Options:
-**yes** / **no**; say the output is a second copy of the kept frames (size ≈ the compiled bundle ×
-fraction of frames kept, often many GB; give the source size). Stain samples (`meta_fl_stain` set
+same `AskUserQuestion` call, for the smr_vision bundle `<experiment>_vit_cache/`. The bundle lives
+on the local drive, in the raw-data compile, and is cropped there in place: never copy it into the
+analysis data dir (it is many GB and the data dir is in Dropbox). Look for it in the `*_compiled`
+dirs under `D:\raw_data\<name>\` (the raw-data location the project's CLAUDE.md names; the newest
+`*_compiled` unless the past analysis notes name another) and set `VIT_CACHE_SRC` to that
+`*_compiled` dir (or the `<experiment>_vit_cache/` dir in it); name its path in the plan. The
+`experiment_data.xlsx` beside the bundle must be identical to `COMPILED_DIR`'s (the export checks
+this and refuses otherwise); if the newest compile differs, try the older `*_compiled` dirs for the
+one `COMPILED_DIR` was copied from. If a bundle exists, ask whether to also write it cropped to the
+plotted cells. Options: **yes** / **no**; say the output is a second copy of the kept frames, written
+beside the source bundle on the D drive (size ≈ the compiled bundle × fraction of frames kept, often
+many GB; give the source size). Stain samples (`meta_fl_stain` set
 and not `dextran`) are mass-only, so they are trimmed on mass alone and their kept cells are the
 imaged ones matched to kept SMR peaks (`mass_cell_id`); a workbook compiled before that column
 existed has none, and their cells are then left out with a warning (recompile to fix). A yes sets
 `CROP_VIT_CACHE = True` (see "Cropped transformer cache" below); a past analysis's answer is the
-suggested option. Skip the question when there is no bundle in either place, and say so in the plan.
+suggested option. Skip the question when there is no bundle under the raw-data dir, and say so in
+the plan.
 
 **D2O-paired runs — when `experiment_data.xlsx` has a `pairing` sheet.** The analysis wizard's
 run pairing groups runs of one biological sample measured in different media (`group_id`,
@@ -507,8 +511,8 @@ flat), via `vqvae_cache_io.py`, which must be copied into the analysis dir with 
 
 **Cropped transformer cache (asked in step 2; `CROP_VIT_CACHE = True` on a yes).** After
 `export_processed`, `tk.export_processed_vit_cache(ifxm, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)`
-writes `<experiment>_vit_cache_outlier-rejected/` **beside the source bundle** (in its `*_compiled`
-dir, not in `processed_data/`; `out_dir=` overrides): the smr_vision bundle keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
+writes `<experiment>_vit_cache_outlier-rejected/` **beside the source bundle** (in its raw-data
+`*_compiled` dir on the D drive, not in `processed_data/` or Dropbox; `out_dir=` overrides): the smr_vision bundle keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
 `export_processed`, after rejection. A frame is kept iff its (`sample_name`, `cell_id_source`) is a
 plotted cell: `pair_cell_id` (paired), `vol_cell_id` (volume-only) or `mass_cell_id` (stain
 samples), so every frame of a kept cell is kept. In the hdf5, `images/*` and `meta/frames` are cut
