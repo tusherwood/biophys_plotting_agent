@@ -73,7 +73,7 @@ PROCESSED_CACHE = OUT_ROOT / "processed_data" / f"{EXP_NAME}_vqvae_cache.pt"
 # Optional (Claude asks each run): the compiled vision transformer cache (smr_vision bundle) cropped
 # to the same cells. VIT_CACHE_SRC is the source bundle in the raw-data compile on the D drive
 # (D:\raw_data\<name>\...\*_compiled, or its <experiment>_vit_cache/ dir); the cache is never copied
-# into the Dropbox data dir. The crop is written in place, beside it, as <bundle>_outlier-rejected/.
+# into the Dropbox data dir. The crop is written in place, beside it, as <bundle>_out-rej/.
 # Needs vit_cache_io.py copied next to the toolkit.
 CROP_VIT_CACHE = False
 VIT_CACHE_SRC  = None
@@ -168,7 +168,7 @@ def main() -> None:
     if ifxm_runs and CROP_CACHE:
         tk.export_processed_cache(ifxm_runs, COMPILED_DIR, PROCESSED_CACHE)
     # --- Cropped transformer cache (if the user said yes): those cells' frames, for smr_vision --
-    # Same records again. Writes <source bundle>_outlier-rejected/ beside the source bundle
+    # Same records again. Writes <source bundle>_out-rej/ beside the source bundle
     # (hdf5 + parquet + samples.tsv [+ fl_strips.h5]).
     if ifxm_runs and CROP_VIT_CACHE:
         tk.export_processed_vit_cache(ifxm_runs, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)

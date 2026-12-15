@@ -511,7 +511,7 @@ flat), via `vqvae_cache_io.py`, which must be copied into the analysis dir with 
 
 **Cropped transformer cache (asked in step 2; `CROP_VIT_CACHE = True` on a yes).** After
 `export_processed`, `tk.export_processed_vit_cache(ifxm, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)`
-writes `<experiment>_vit_cache_outlier-rejected/` **beside the source bundle** (in its raw-data
+writes `<experiment>_vit_cache_out-rej/` **beside the source bundle** (in its raw-data
 `*_compiled` dir on the D drive, not in `processed_data/` or Dropbox; `out_dir=` overrides): the smr_vision bundle keeping only the frames of cells in the records it is given — again the same `load_ifxm` records as
 `export_processed`, after rejection. A frame is kept iff its (`sample_name`, `cell_id_source`) is a
 plotted cell: `pair_cell_id` (paired), `vol_cell_id` (volume-only) or `mass_cell_id` (stain
@@ -521,8 +521,8 @@ to those cells; `frame_index` is renumbered (the parquet keeps the source's as
 `frame_index_compiled`), cell and peak ids are unchanged; `samples.tsv` and the root
 `merged_from_*` attrs lose samples with nothing kept; `fl_strips.h5` keeps the kept frames' strips.
 File names are the source's, so `smr_vision init <run> --hdf5
-<...>_compiled/<experiment>_vit_cache_outlier-rejected/<experiment>_CELLGROUPED.hdf5` works as on
-the compiled one. The name says outlier-rejected even when rejection was declined (then it is the
+<...>_compiled/<experiment>_vit_cache_out-rej/<experiment>_CELLGROUPED.hdf5` works as on
+the compiled one. The name says out-rej even when rejection was declined (then it is the
 plotted, gated cells); the analysis notes record which.
 It prints cells and frames kept per sample, refuses if the disk lacks room, writes via a `.partial`
 dir, and runs the bundle's own consistency check before renaming it into place. Streamed (memory

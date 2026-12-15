@@ -3636,7 +3636,7 @@ def _wanted_cell_ids(records, xlsx) -> dict:
     return wanted
 
 
-VIT_CROPPED_SUFFIX = "_outlier-rejected"   # <source bundle>_outlier-rejected/, beside the source
+VIT_CROPPED_SUFFIX = "_out-rej"   # <source bundle>_out-rej/, beside the source
 
 
 def export_processed_vit_cache(records, compiled_dir, out_dir=None, *,
@@ -3652,7 +3652,7 @@ def export_processed_vit_cache(records, compiled_dir, out_dir=None, *,
     `compiled_dir`, if it has one. Its compile must be the
     one the records came from: when the bundle's folder holds an experiment_data.xlsx, it must be
     byte-identical to `compiled_dir`'s, else this raises. `out_dir` defaults to
-    `<source bundle>_outlier-rejected/` beside the source bundle.
+    `<source bundle>_out-rej/` beside the source bundle.
 
     Writes a bundle of the same layout to `out_dir` (a dir, replaced if it exists): the
     `<experiment>_CELLGROUPED.hdf5` + `_metadata.parquet` (same names as the source, so
