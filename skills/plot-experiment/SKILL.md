@@ -252,7 +252,8 @@ loudly rather than silently falling back.
    `save_pptx` warns if the deck name has no date prefix — treat that warning as a bug. The
    template's default path is `infer_roles → build_plan → render_plan(print) → autoplot`; keep it
    for the standard grid, or drive the **explicit combinators** for full control:
-   - `plot_grouped(group_col=…)` — per-group detail (ridge + box).
+   - `plot_grouped(group_col=…)` — per-group detail (ridge + box), **on request only** (see
+     "Breakouts deck" in step 4).
    - `compare_groups(group_col=…)` — cross-group comparison; default `agg="per_sample"`, both box
      and ridge.
    - `timecourse_by(time_col=…, series_col=…, spread="cv")` — unit-aware, sequentially ordered;
@@ -342,8 +343,8 @@ Run the driver. It writes PNGs to `<exp>_fig/` (see the naming grid in `data_sch
 `{datatype}_{metric}_{plottype}_{col}={value}.png`, `..._by_{col}.png`,
 `{datatype}_{propY}_vs_{propX}[_{col}={value}].png`, `{datatype}_{prop}_heatmap_{colX}-x-{colY}.png`,
 plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name) holding the all-sample
-figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (see "Breakouts
-deck" below), and — for iFXM with paired
+figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (only when
+requested; see "Breakouts deck" below), and — for iFXM with paired
 samples — the per-sample `{datatype}_{props}_vs_time_{sample}.png` figures in `<exp>_vs_time_fig/`
 compiled into `<exp>_props_vs_time.pptx` after the `{datatype}_time_slopes.png` summary, the QC figures in `<exp>_qc_fig/` compiled into
 `<exp>_qc.pptx`, the stats tables in `<exp>_fig/stats/` (when `REFERENCES` is set), and (iFXM)
@@ -369,13 +370,18 @@ with `tk._save(fig, name, FIG_DIR)`** — never a bare `ax.legend(loc="best")` +
 `fig.savefig(...)`, since `"best"` does not reliably avoid boxes, fills or scatter clouds. If you
 must use `fig.savefig` directly, call `tk.place_legend(ax)` immediately before it.
 
-**Breakouts deck (default — keeps the main deck lean):** `plot_grouped` makes one ridge and one
-box figure per value of each grouping column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`).
-`save_pptx(FIG_DIR, PPTX_OUT, ..., breakout_out=BREAKOUT_PPTX_OUT)` (in the template) puts those
-into `<exp>_breakouts.pptx`; `<exp>_figures.pptx` keeps every all-sample
-figure (heatmaps, comparisons, crosses, timecourses, statistics) **and the per-group scatters**
-(`scatter_by(..., group_col=...)` stay in the main deck). The figures all stay in `FIG_DIR`; only
-the decks are split (`tk.is_breakout(name)` is the rule). Keep this split in every driver.
+**Breakouts deck (on request only):** `plot_grouped` makes one ridge and one box figure per value
+of each grouping column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`). Neither these figures
+nor their deck is part of a standard analysis, so **don't make, offer or ask about them**. Make them
+when the user asks, e.g. for "breakouts", a "breakout deck / presentation", or a ridge / box figure
+for each group on its own. Then set `BREAKOUTS = True` in the driver: `build_plan(breakouts=True)`
+adds `plot_grouped`, and `save_pptx(..., breakout_out=BREAKOUT_PPTX_OUT)` puts its figures into
+`<exp>_breakouts.pptx`. With `BREAKOUTS = False`, `save_pptx(..., skip_breakouts=True)` leaves any
+per-group PNGs from an earlier run out of the main deck. "Plot this like <past experiment>" is not
+by itself a request: older analyses made the deck automatically, so a past notes file listing it
+doesn't turn it on. `<exp>_figures.pptx` always keeps every all-sample figure (heatmaps,
+comparisons, crosses, timecourses, statistics) **and the per-group scatters**
+(`scatter_by(..., group_col=...)`).
 
 **Slide legibility (automatic — every figure must be readable on its slide):** `save_pptx` fits
 each PNG onto a 13.33 × 7.5 in (16:9) slide, so a tall or very wide figure shrinks and its text

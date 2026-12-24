@@ -239,7 +239,8 @@ file, a missing gate → unbounded (no cutoff); a missing grouping column just m
 
 `<exp>` (`EXP_NAME`) is the full analysis dir name **including its date prefix**
 (e.g. `2026-09-22_fl5_wnki_conc-curves`), so decks are `2026-09-22_fl5_wnki_conc-curves_figures.pptx`.
-Figures go to `<exp>_fig/`; the deck to `<exp>_figures.pptx`, except `plot_grouped`'s per-group
+Figures go to `<exp>_fig/`; the deck to `<exp>_figures.pptx`. Only on request
+(`build_plan(breakouts=True)`), `plot_grouped`'s per-group
 detail figures (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`), which go to
 `<exp>_breakouts.pptx` (`save_pptx(..., breakout_out=)`; per-group scatters stay in the main deck).
 Multi-panel grids (`scatter_by`, `facet`, `quantile_shift`) with more than 2 rows of panels are
@@ -248,7 +249,7 @@ samples only) puts the `props_vs_time` figures in `<exp>_vs_time_fig/` and the d
 `<exp>_props_vs_time.pptx`. File names:
 
 ```
-{datatype}_{prop}_{kind}_{col}={slug(value)}.png   # per-group detail (kind ∈ ridge|box)
+{datatype}_{prop}_{kind}_{col}={slug(value)}.png   # per-group detail, on request (kind ∈ ridge|box)
 {datatype}_{prop}_{kind}_by_{col}.png              # cross-group comparison (ridge & box)
 {datatype}_{prop}_timecourse[_{series_col}].png    # timecourse (unit-aware, ordered)
 {datatype}_{prop}_facet_{col}.png                  # compact one-figure grid

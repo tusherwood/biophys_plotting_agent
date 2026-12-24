@@ -3824,9 +3824,12 @@ def _has_replicates(records, group_col, roles) -> bool:
 
 
 def build_plan(records, datatype, *, roles=None, props=None, scatter_pairs=None,
-               grid_pairs=None, include_ordered=True, references=None) -> dict:
+               grid_pairs=None, include_ordered=True, references=None,
+               breakouts=False) -> dict:
     """Infer a plot plan (list of PlotSpecs) from the column roles. For every boolean / categorical
-    (and, if include_ordered, approved ordered) column: a plot_grouped + a compare_groups per prop.
+    (and, if include_ordered, approved ordered) column: a compare_groups per prop, plus a plot_grouped only
+    with breakouts=True (the per-group detail figures of the breakouts deck, made when the user
+    asks for them).
     If a time column exists: a timecourse per prop, split by each grouping column. Scatters are
     added for scatter_pairs. `props` is filtered to those non-empty in at least one record, so a
     mass-only / volume-only experiment proposes no no-op plots for absent properties.
@@ -3863,8 +3866,9 @@ def build_plan(records, datatype, *, roles=None, props=None, scatter_pairs=None,
     for prop in props:
         for gc in group_cols:
             ref = refs.get(gc)
-            plots.append({"fn": "plot_grouped", "prop": prop, "kwargs": {"group_col": gc},
-                          "rationale": f"per-{gc} detail"})
+            if breakouts:
+                plots.append({"fn": "plot_grouped", "prop": prop, "kwargs": {"group_col": gc},
+                              "rationale": f"per-{gc} detail"})
             cg = {"group_col": gc, **({"stats_ref": ref} if ref is not None else {})}
             plots.append({"fn": "compare_groups", "prop": prop, "kwargs": cg,
                           "rationale": f"compare across {gc}"
@@ -4058,8 +4062,9 @@ def _add_count_slides(prs, layout, label, records) -> int:
 
 
 # plot_grouped's per-group detail figures ({datatype}_{prop}_{ridge|box}_{col}={value}.png): one
-# figure per value of the grouping column. save_pptx(breakout_out=...) moves them into their own
-# deck so the main deck keeps only the all-sample figures (per-group scatters stay in the main deck).
+# figure per value of the grouping column. Made only on request (build_plan(breakouts=True));
+# save_pptx(breakout_out=...) then puts them in their own deck, and save_pptx(skip_breakouts=True)
+# leaves any already on disk out. Per-group scatters are not breakouts; they stay in the main deck.
 _BREAKOUT_RE = re.compile(r"_(ridge|box)_(?!by_).*=")
 
 
@@ -4098,7 +4103,7 @@ def _write_deck(pngs, out_path, count_tables=None) -> int:
 
 
 def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="*.png",
-              lead=None) -> None:
+              lead=None, skip_breakouts=False) -> None:
     """Compile every PNG in fig_dir (matching `pattern`) into a 16:9 deck, one image per slide (centered, aspect-fit).
     Grid heatmaps (*_heatmap_*.png) come first, before every other figure; the rest follow in
     filename order. The deck name should start with the analysis dir's date (e.g. '2026-09-22_<exp>_figures.pptx')
@@ -4110,6 +4115,9 @@ def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="
     breakout_out: optional path of a second deck (e.g. '<exp>_breakouts.pptx') that takes
     plot_grouped's per-group detail figures (is_breakout: {datatype}_{prop}_{ridge|box}_{col}=
     {value}.png), so out_path keeps only the all-sample figures. None = everything in out_path.
+
+    skip_breakouts: leave the per-group detail figures out of every deck (breakouts not requested;
+    the PNGs may be left over from an earlier run). Ignored when breakout_out is given.
 
     count_tables: optional {label: records} (e.g. {"iFXM": ifxm, "Coulter": coulter}, the records
     that fed the ridge / box plots, after any reject_outliers). Each becomes a table slide at the
@@ -4129,6 +4137,12 @@ def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="
     if breakout_out is not None:
         breakouts = [p for p in pngs if is_breakout(p.name)]
         pngs = [p for p in pngs if not is_breakout(p.name)]
+    elif skip_breakouts:
+        n_all = len(pngs)
+        pngs = [p for p in pngs if not is_breakout(p.name)]
+        if n_all > len(pngs):
+            print(f"  left {n_all - len(pngs)} per-group detail figures out of {out_path.name} "
+                  f"(breakouts not requested)")
     _write_deck(pngs, out_path, count_tables)
     if breakout_out is not None:
         if breakouts:

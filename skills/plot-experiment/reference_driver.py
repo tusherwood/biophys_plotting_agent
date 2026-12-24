@@ -40,8 +40,10 @@ COULTER_DIR  = Path(r"C:\path\to\<...>_coulter_sample_annotation")   # Coulter (
 OUT_ROOT = COMPILED_DIR.parent if COMPILED_DIR else COULTER_DIR.parent
 FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_fig"
 PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_figures.pptx"
-# plot_grouped's per-group detail figures ({prop}_{ridge|box}_{col}={value}.png) go to their own
-# deck so the main deck keeps only the all-sample figures (+ per-group scatters).
+# Breakouts: plot_grouped's per-group detail figures ({prop}_{ridge|box}_{col}={value}.png) and
+# their own deck. Off unless the user asked for them; the main deck holds the all-sample figures
+# (+ per-group scatters) either way.
+BREAKOUTS = False
 BREAKOUT_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_breakouts.pptx"
 # Default second deck: per-sample per-cell props vs run time (drift within each run), kept in its
 # own fig dir so it doesn't mix into the main deck. iFXM paired samples only.
@@ -174,7 +176,7 @@ def main() -> None:
         roles = tk.infer_roles(ifxm, overrides=ROLE_OVERRIDES)
         plan = tk.build_plan(ifxm, "ifxm", roles=roles, props=list(IFXM_LABELS),
                              scatter_pairs=SCATTER_PAIRS, grid_pairs=GRID_PAIRS,
-                             references=REFERENCES)
+                             references=REFERENCES, breakouts=BREAKOUTS)
         print(tk.render_plan(plan))       # review; set ROLE_OVERRIDES for any [CONFIRM] columns
         tk.autoplot(ifxm, plan, "ifxm", FIG_DIR, prop_labels=IFXM_LABELS,
                     paired_records=ifxm_paired)
@@ -203,13 +205,15 @@ def main() -> None:
     if coulter:
         croles = tk.infer_roles(coulter, overrides=ROLE_OVERRIDES)
         cplan = tk.build_plan(coulter, "coulter", roles=croles, props=list(COULTER_LABELS),
-                              grid_pairs=GRID_PAIRS, references=REFERENCES)
+                              grid_pairs=GRID_PAIRS, references=REFERENCES,
+                              breakouts=BREAKOUTS)
         print(tk.render_plan(cplan))      # includes the per-sample cell-count table
         tk.autoplot(coulter, cplan, "coulter", FIG_DIR, prop_labels=COULTER_LABELS)
 
     # --- Explicit combinators (comment out autoplot above and drive it yourself) ----------
     # Each groups/compares/orders by ANY column name; roles= is optional (inferred if omitted).
     #   tk.plot_grouped(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, group_col="is_activated")
+    #       (breakout figures: on request only, with BREAKOUTS = True)
     #   tk.compare_groups(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, group_col="is_activated")
     #   tk.timecourse_by(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, series_col="is_activated")
     #   tk.scatter_by(ifxm_paired, "mass", "density", "Mass", "Density", "ifxm", FIG_DIR,
@@ -231,7 +235,8 @@ def main() -> None:
     #   tk.place_legend(ax, handles=[...], loc="upper right")   # moves itself if that spot is busy
     #   tk._save(fig, "my_fig.png", FIG_DIR)                    # also re-checks every legend
 
-    tk.save_pptx(FIG_DIR, PPTX_OUT, breakout_out=BREAKOUT_PPTX_OUT)
+    tk.save_pptx(FIG_DIR, PPTX_OUT, skip_breakouts=not BREAKOUTS,
+                 breakout_out=BREAKOUT_PPTX_OUT if BREAKOUTS else None)
 
     # --- Default second deck: per-cell mass/vol/density vs run time, one slide per sample ---
     # Every paired sample; trend 'binned_median' (bins=) | 'rolling_mean' | 'rolling_median'
