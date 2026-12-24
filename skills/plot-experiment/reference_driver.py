@@ -9,14 +9,15 @@ This is the TEMPLATE the plot-experiment skill adapts per experiment. When gener
 
 The toolkit reads whatever hand-added annotation columns exist and classifies each into a role
 (boolean / categorical / time / ordered / continuous / label / structural). `build_plan` proposes
-plots from those roles; `autoplot` runs them. Every column becomes a grouping/comparison axis; a
-time column is used to order samples sequentially. Use the explicit combinators (see the bottom of
-main) for full control.
+plots from those roles plus the choices below (BLANKS, COMPARISONS, REFERENCES, HEATMAP_STATS);
+`autoplot` runs them and `save_decks` writes the main and aux decks. Plots are sliced by condition
+columns only, never by time. Run with --plan to print the plan and stop before any figure.
 
 Run it with the same Python env that has: numpy, pandas, matplotlib, openpyxl, python-pptx, Pillow,
 scipy (p-values; skipped with a warning without it) (+ pyarrow, and vqvae_cache_io.py beside the toolkit, when CROP_CACHE is on;
 # + h5py, pyarrow and vit_cache_io.py when CROP_VIT_CACHE is on).
 """
+import sys
 from pathlib import Path
 
 import biophys_plot_toolkit as tk
@@ -40,9 +41,10 @@ COULTER_DIR  = Path(r"C:\path\to\<...>_coulter_sample_annotation")   # Coulter (
 OUT_ROOT = COMPILED_DIR.parent if COMPILED_DIR else COULTER_DIR.parent
 FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_fig"
 PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_figures.pptx"
+# Aux deck: ridges, replicate summaries, decile shifts, timecourses, property-vs-property scatters.
+AUX_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_aux.pptx"
 # Breakouts: plot_grouped's per-group detail figures ({prop}_{ridge|box}_{col}={value}.png) and
-# their own deck. Off unless the user asked for them; the main deck holds the all-sample figures
-# (+ per-group scatters) either way.
+# their own deck. Off unless the user asked for them.
 BREAKOUTS = False
 BREAKOUT_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_breakouts.pptx"
 # Default second deck: per-sample per-cell props vs run time (drift within each run), kept in its
@@ -98,19 +100,35 @@ SCATTER_PAIRS = [
 # e.g. {"dose_uM": "ordered", "plate": "categorical"}. Leave empty to accept the inferred roles.
 ROLE_OVERRIDES = {}
 
-# Grid-search heatmaps (two columns varied jointly, e.g. osmolarity x drug dose). EMPTY by default:
-# render_plan lists any grid-like column pairs as suggestions — add one here only after the user
-# confirms. Each entry is (x_col, y_col), or {"cols": (x_col, y_col), "show_repeats": True} to also
-# show repeated control samples individually beside the grid (the grid cell shows their mean).
-GRID_PAIRS = []
+# Blank metadata cells, per column, as the user answered: {"meta_osmolyte": "none"} makes blank a
+# real (control) level; a column that isn't listed keeps its blanks, and those samples are left out
+# of comparisons that use it ("not applicable"). render_plan lists the columns with blanks.
+BLANKS = {}
+
+# The box-plot comparisons the user picked: column names and (col, col) crosses, e.g.
+# ["meta_osmolyte", ("meta_osmolyte", "meta_drug")]. EMPTY by default: render_plan lists the
+# candidates with their sample counts. Each is drawn on only the relevant samples, at most
+# MAX_SAMPLES per plot.
+COMPARISONS = []
+MAX_SAMPLES = tk.MAX_BOX_SAMPLES
 
 # Statistics: the CONFIRMED reference (control) value per grouping column, e.g.
-# {"drug_name": "dmso", "dose_uM": 0}. Each entry adds, per prop: stats on that column's
-# replicate_summary and compare_groups box, a fold_change forest (% change in median vs the
-# reference, 95% hierarchical-bootstrap CI) and a quantile_shift plot; tables go to
-# FIG_DIR/stats/*.csv. Comparisons are made within strata (other crossed columns, e.g. time).
-# render_plan lists suggested references — add one here only after the user confirms it.
+# {"drug_name": "dmso", "dose_uM": 0}. Each comparison whose effect column (for a cross, the column
+# with fewer levels) is listed gets a % change forest (main deck), a replicate summary and a decile
+# shift (aux deck); tables go to FIG_DIR/stats/*.csv.
 REFERENCES = {}
+
+# Heatmaps are included for every pair render_plan lists. GRID_SKIP leaves pairs out, GRID_PAIRS
+# adds pairs the detector rejected (both only at the user's request).
+GRID_SKIP  = []
+GRID_PAIRS = []
+# Heatmap statistics, as the user answered, per pair: {"axis": col, "ref": value} compares each block
+# with the control level in its own row / column; {"cell": (x_value, y_value)} compares all with
+# one control block. e.g. {("meta_osmolyte", "meta_drug"): {"axis": "meta_drug", "ref": "dmso"}}
+HEATMAP_STATS = {}
+
+# Aux figure types the user asked to have in the main deck, from tk.AUX_KINDS, e.g. ["scatter_by"].
+MAIN_EXTRA = []
 
 # Split cells by a per-cell annotation (only if the user asked; e.g. the sickle_annotations sheet
 # written by annotate_sickle_cells.py): {"sheet": "sickle_annotations", "col": "sickle_class",
@@ -153,6 +171,34 @@ def main() -> None:
     ifxm        = tk.main_deck_records(ifxm)
     ifxm_paired = tk.main_deck_records(ifxm_paired)
 
+    plan_kw = dict(comparisons=COMPARISONS, references=REFERENCES, grid_pairs=GRID_PAIRS,
+                   grid_skip=GRID_SKIP, heatmap_stats_for=HEATMAP_STATS, main_extra=MAIN_EXTRA,
+                   max_samples=MAX_SAMPLES, breakouts=BREAKOUTS)
+    plan_only = "--plan" in sys.argv      # print the plan and stop before any figure
+    figures = []                          # what this run draws -> the decks (save_decks)
+
+    # --- iFXM: inspect the annotation schema, show the plan, run it -----------------------
+    if ifxm:
+        ifxm, ifxm_paired = tk.fill_blanks(ifxm, BLANKS), tk.fill_blanks(ifxm_paired, BLANKS)
+        roles = tk.infer_roles(ifxm, overrides=ROLE_OVERRIDES)
+        plan = tk.build_plan(ifxm, "ifxm", roles=roles, props=list(IFXM_LABELS),
+                             scatter_pairs=SCATTER_PAIRS, **plan_kw)
+        print(tk.render_plan(plan))       # review; set ROLE_OVERRIDES for any [CONFIRM] columns
+        if not plan_only:
+            figures += tk.autoplot(ifxm, plan, "ifxm", FIG_DIR, prop_labels=IFXM_LABELS,
+                                   paired_records=ifxm_paired)
+
+    # --- Coulter --------------------------------------------------------------------------
+    if coulter:
+        coulter = tk.fill_blanks(coulter, BLANKS)
+        croles = tk.infer_roles(coulter, overrides=ROLE_OVERRIDES)
+        cplan = tk.build_plan(coulter, "coulter", roles=croles, props=list(COULTER_LABELS), **plan_kw)
+        print(tk.render_plan(cplan))      # includes the per-sample cell-count table
+        if not plan_only:
+            figures += tk.autoplot(coulter, cplan, "coulter", FIG_DIR, prop_labels=COULTER_LABELS)
+    if plan_only:
+        return
+
     # --- Processed-data export (default, iFXM): exactly the cells the plots show --------------
     # One sheet per sample (same sheet names), pair_cell_id + pair_mass_pg / pair_volume_fl /
     # pair_cell_density_g_per_mL (unpaired: mass_mass_pg / vol_cell_id + vol_volume_fl), plus
@@ -171,20 +217,10 @@ def main() -> None:
     if ifxm_runs and CROP_VIT_CACHE:
         tk.export_processed_vit_cache(ifxm_runs, COMPILED_DIR, vit_cache=VIT_CACHE_SRC)
 
-    # --- iFXM: inspect the annotation schema, show the plan, run it -----------------------
-    if ifxm:
-        roles = tk.infer_roles(ifxm, overrides=ROLE_OVERRIDES)
-        plan = tk.build_plan(ifxm, "ifxm", roles=roles, props=list(IFXM_LABELS),
-                             scatter_pairs=SCATTER_PAIRS, grid_pairs=GRID_PAIRS,
-                             references=REFERENCES, breakouts=BREAKOUTS)
-        print(tk.render_plan(plan))       # review; set ROLE_OVERRIDES for any [CONFIRM] columns
-        tk.autoplot(ifxm, plan, "ifxm", FIG_DIR, prop_labels=IFXM_LABELS,
-                    paired_records=ifxm_paired)
-
     # --- Per-cell split (CELL_SPLIT): each sample split by a per-cell class, e.g. sickle ------
     # Joined on pair_cell_id <-> cell_id_source per sample (data_schema.md "Per-cell ids"); paired
-    # samples only. The split column then groups / is compared like any annotation column, within
-    # strata of the sample-level columns (e.g. sickle vs normal at each drug x time).
+    # samples only. The split column is compared within strata of the sample-level columns (e.g.
+    # sickle vs normal for each drug).
     if ifxm and CELL_SPLIT:
         col = CELL_SPLIT["col"]
         ann = tk.attach_cell_annotations(ifxm, COMPILED_DIR, sheet=CELL_SPLIT["sheet"],
@@ -193,50 +229,28 @@ def main() -> None:
         sroles = tk.infer_roles(split, overrides=ROLE_OVERRIDES)
         sref = CELL_SPLIT.get("reference")
         for prop, label in IFXM_LABELS.items():
-            tk.compare_groups(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
-                              roles=sroles, stats_ref=sref)
-            tk.replicate_summary(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
-                                 roles=sroles, reference=sref)
-            if sref is not None:
-                tk.fold_change(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
-                               roles=sroles, reference=sref)
+            with tk.collect_figures(figures, prop):
+                if sref is not None:
+                    tk.fold_change(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
+                                   roles=sroles, reference=sref)
+                tk.compare_groups(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
+                                  roles=sroles, stats_ref=sref, kinds=("box",))
+            with tk.collect_figures(figures, prop, "aux"):
+                tk.replicate_summary(split, prop, label, f"ifxm-{col}", FIG_DIR, group_col=col,
+                                     roles=sroles, reference=sref)
 
-    # --- Coulter --------------------------------------------------------------------------
-    if coulter:
-        croles = tk.infer_roles(coulter, overrides=ROLE_OVERRIDES)
-        cplan = tk.build_plan(coulter, "coulter", roles=croles, props=list(COULTER_LABELS),
-                              grid_pairs=GRID_PAIRS, references=REFERENCES,
-                              breakouts=BREAKOUTS)
-        print(tk.render_plan(cplan))      # includes the per-sample cell-count table
-        tk.autoplot(coulter, cplan, "coulter", FIG_DIR, prop_labels=COULTER_LABELS)
-
-    # --- Explicit combinators (comment out autoplot above and drive it yourself) ----------
-    # Each groups/compares/orders by ANY column name; roles= is optional (inferred if omitted).
-    #   tk.plot_grouped(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, group_col="is_activated")
-    #       (breakout figures: on request only, with BREAKOUTS = True)
-    #   tk.compare_groups(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, group_col="is_activated")
-    #   tk.timecourse_by(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, series_col="is_activated")
-    #   tk.scatter_by(ifxm_paired, "mass", "density", "Mass", "Density", "ifxm", FIG_DIR,
-    #                 group_col="is_activated")
-    #   tk.facet(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR, facet_col="media")
-    #   tk.cross_groups(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR,
-    #                   cols=("is_activated", "media"))   # crossing on request
-    #   tk.grid_heatmap(ifxm, "density", "Density (g/mL)", "ifxm", FIG_DIR,
-    #                   cols=("osm_mOsmL", "dose_uM"), show_repeats=True)   # grid search, confirmed
-    #   tk.replicate_summary(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR,
-    #                        group_col="drug_name", reference="dmso")       # dots = sample medians
-    #   tk.fold_change(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR,
-    #                  group_col="drug_name", reference="dmso")            # forest, 95% CI
-    #   tk.quantile_shift(ifxm, "mass", "Buoyant mass (pg)", "ifxm", FIG_DIR,
-    #                     group_col="drug_name", reference="dmso")         # decile shift vs ref
+    # --- Extra figures (on request) -------------------------------------------------------------
+    # Every combinator takes any column name; roles= is optional. Draw inside collect_figures so the
+    # figure reaches a deck, in its property's section:
+    #   with tk.collect_figures(figures, prop="density", deck="main"):
+    #       tk.facet(ifxm, "density", "Density (g/mL)", "ifxm", FIG_DIR, facet_col="media")
     #   tk.stats_table(tk.compare_to_reference(ifxm, "mass", "drug_name", "dmso"))  # the numbers
     #
     # Hand-rolled figures: legends must not cover the data. Draw the data first, then
     #   tk.place_legend(ax, handles=[...], loc="upper right")   # moves itself if that spot is busy
     #   tk._save(fig, "my_fig.png", FIG_DIR)                    # also re-checks every legend
 
-    tk.save_pptx(FIG_DIR, PPTX_OUT, skip_breakouts=not BREAKOUTS,
-                 breakout_out=BREAKOUT_PPTX_OUT if BREAKOUTS else None)
+    tk.save_decks(figures, PPTX_OUT, AUX_PPTX_OUT, BREAKOUT_PPTX_OUT if BREAKOUTS else None)
 
     # --- Default second deck: per-cell mass/vol/density vs run time, one slide per sample ---
     # Every paired sample; trend 'binned_median' (bins=) | 'rolling_mean' | 'rolling_median'
@@ -245,9 +259,9 @@ def main() -> None:
         tk.props_vs_time(ifxm_paired, "ifxm", TIME_FIG_DIR,
                          props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],
                          prop_labels=IFXM_LABELS, trend="binned_median")
-        # First two slides: each sample's linear-fit slope (per min) as a forest plot (± 95% CI, grouped
-        # by condition), then as boxplots. After props_vs_time (its sample numbers are slide numbers). color_col= (groups)
-        # and marker_col= (subgroups) optional.
+        # First two slides: each sample's linear-fit slope (per min) as a forest plot (± 95% CI, all
+        # panels ordered by mass slope), then as boxplots. After props_vs_time (its sample numbers are
+        # slide numbers). color_col= and marker_col= optional.
         tk.time_slopes_summary(ifxm_paired, "ifxm", TIME_FIG_DIR,
                                props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],
                                prop_labels=IFXM_LABELS, roles=roles)
@@ -269,7 +283,7 @@ def main() -> None:
     # (two-fluid model). Plotted by every grouping column (stats vs REFERENCES) and
     # over time; the deck opens with the cell counts of the runs used.
     if ifxm_runs and tk.has_run_pairing(ifxm_runs):
-        groups = tk.pair_groups(ifxm_runs, fluid_density=FLUID_DENSITY)
+        groups = tk.pair_groups(tk.fill_blanks(ifxm_runs, BLANKS), fluid_density=FLUID_DENSITY)
         tk.dry_report(groups, DRY_FIG_DIR, overrides=ROLE_OVERRIDES, references=REFERENCES,
                       out_pptx=DRY_PPTX_OUT)
 

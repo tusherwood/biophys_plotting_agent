@@ -14,10 +14,10 @@ Three layers, low -> high:
   * draw_*            -> low-level primitives: draw on a passed-in axis, no semantics.
   * plot_grouped / compare_groups / timecourse_by / scatter_by / facet / cross_groups /
     grid_heatmap      -> mid-level combinators parameterized by WHICH column(s) to use.
-                         (suggest_grids flags grid-search column pairs for grid_heatmap.)
+                         (detect_grids finds the column pairs that get a heatmap.)
   * replicate_summary / fold_change / quantile_shift (+ compare_to_reference / stats_table)
                       -> replicate-aware statistics vs a user-confirmed reference (control) value,
-                         compared within strata (crossed columns such as time).
+                         compared within strata (crossed condition columns, never time).
   * attach_cell_annotations / split_by_cell_col
                       -> join a per-cell table (sickle_annotations) and split samples by it.
   * qc_report (qc_cell_counts)
@@ -27,8 +27,12 @@ Three layers, low -> high:
                       -> runs paired across media (the workbook's 'pairing' sheet): h2o-only main
                          figures, and population dry mass / volume / density / water content per
                          h2o + d2o pair group in their own deck (two-fluid model, dry_properties).
-  * build_plan / render_plan / autoplot
-                      -> high-level: infer a plot plan from the roles, show it, execute it.
+  * suggest_comparisons / scope_comparison / split_comparison / comparison_plot
+                      -> which samples belong on which box plot: only the relevant ones, at most
+                         MAX_BOX_SAMPLES per plot, sliced by metadata columns and never by time.
+  * build_plan / render_plan / autoplot / save_decks
+                      -> high-level: infer a plot plan from the roles, show it, execute it, and
+                         write the main + aux decks with density / volume / mass sections.
 
 The loaders read the RAW biophys_helpers outputs directly (no reorg step):
   Coulter — annotate_coulter_samples.py's '*_coulter_sample_annotation/' dir (metadata.csv +
@@ -67,7 +71,7 @@ import matplotlib.gridspec as gridspec
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import blended_transform_factory
@@ -100,10 +104,10 @@ _AUTO_PALETTE = [
 
 # (prop_key, axis_label) lists — defaults matching the reference experiments.
 COULTER_PROPS = [("volume", "Volume (fL)")]
-IFXM_PROPS = [
-    ("mass",    "Buoyant mass (pg)"),
+IFXM_PROPS = [       # figure and section order: density, volume, mass
     ("density", "Density (g/mL)"),
     ("vol",     "Volume (fL)"),
+    ("mass",    "Buoyant mass (pg)"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -1176,7 +1180,10 @@ def value_label(col, value, roles=None, records=None) -> str:
         conv = role.get("to_hours")
         return _time_label(conv(value) if conv else value)
     if role["role"] == "boolean":
-        return f"{col}={value}"
+        m = re.match(r"^(?:meta_)?contains_(.+)$", str(col))     # checkbox columns: a tag
+        if m:
+            return m.group(1) if str(value).strip().lower() in _TRUTHY else f"no {m.group(1)}"
+        return f"{col_label(col)}={value}"
     return str(value)
 
 
@@ -1589,6 +1596,8 @@ def _save(fig, name: str, out_dir) -> None:
     _check_legible(fig, name)
     fig.savefig(out_dir / name, dpi=150, bbox_inches="tight")
     plt.close(fig)
+    if _SAVED is not None:
+        _SAVED.append(out_dir / name)
     print(f"  saved {out_dir.name}/{name}")
 
 
@@ -1662,7 +1671,7 @@ def compare_groups(records, prop, ylabel, datatype, fig_dir, *, group_col, roles
     annotation column crossed with `group_col`); otherwise the stratified stats live on the
     replicate_summary / fold_change figures and a note is printed.
     Files: {datatype}_{prop}_{kind}_by_{group_col}.png"""
-    recs = _with_prop(records, prop)
+    recs = [r for r in _with_prop(records, prop) if rget(r, group_col) is not None]
     if not recs:
         return
     roles = roles or infer_roles(records)
@@ -2048,12 +2057,13 @@ def _swarm_x(ax, ys, w_pt=30, h_pt=13) -> np.ndarray:
 
 def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
                         props=("mass", "vol", "density"), prop_labels=None, roles=None,
-                        color_col=None, marker_col=None, rows_in_run_order=False) -> None:
+                        color_col=None, marker_col=None, rows_in_run_order=None) -> None:
     """First two slides of the props-vs-time deck: each sample's linear-fit slope over run time (per
     minute, raw units), with a dotted line at 0.
-    1. Forest plot: slope ± 95% CI, one stacked panel per prop on a shared sample axis. Samples are grouped by color_col (solid separators, group names
-    under the axis), then marker_col (dotted separators), and run in time order inside a group (the
-    time column, else metadata row order). Filled marker = the CI excludes 0, hollow = it includes 0.
+    1. Forest plot: slope ± 95% CI, one stacked panel per prop on a shared sample axis. Samples run
+    from the most positive to the most negative slope of buoyant mass (the first prop if mass isn't
+    plotted), ungrouped; every panel uses that same order. Color and marker shape show the
+    condition. Filled marker = the CI excludes 0, hollow = it includes 0.
     The CIs treat cells as independent and are not corrected for the number of samples: about 1 in
     20 samples without any drift still gets a filled marker.
     2. Boxplots: a panel per prop, one box over all samples (box = Q1-Q3, line = median, whiskers =
@@ -2063,9 +2073,7 @@ def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
     fig_dir, then save_pptx(..., lead=TIME_SLOPES_PATTERN): the number at each sample is
     its slide in the deck, read from the figures in fig_dir. Samples with fewer than MIN_FIT_CELLS timed
     cells are skipped with a note.
-    rows_in_run_order: only matters without a time column. The forest plot's title states the order
-    inside a subgroup: "run order" with a time column, else "metadata order". Pass True when the
-    metadata rows are known to be in run order (e.g. run times in the sample names) so it says so.
+    rows_in_run_order: retired (samples are ordered by slope), ignored.
     color_col / marker_col: annotation columns for color and marker shape (default: the first two
     grouping columns with 2 to 8 levels).
     Density is derived from the same cells' mass and volume, so its slope is not independent of
@@ -2108,17 +2116,9 @@ def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
     markers = dict(zip(group_order(recs, marker_col, roles), itertools.cycle(_SLOPE_MARKERS))) \
         if marker_col else {}
 
-    # 1. forest plot. Sample order: color group, then marker group, then run time
-    time_col = _find_time_col(recs, roles)
-    c_rank = {v: i for i, v in enumerate(colors)}
-    m_rank = {v: i for i, v in enumerate(markers)}
-    hours = _to_floats([rget(r, time_col) for r in recs]) if time_col else None
-
-    def _key(i):
-        return (c_rank.get(rget(recs[i], color_col), len(c_rank)) if color_col else 0,
-                m_rank.get(rget(recs[i], marker_col), len(m_rank)) if marker_col else 0)
-    order = sorted(range(len(recs)), key=lambda i: (*_key(i), hours[i] if hours is not None else i))
-    keys = [_key(i) for i in order]
+    # 1. forest plot, every panel in the order of the mass slopes
+    by = "mass" if "mass" in props else props[0]
+    order = sorted(range(len(recs)), key=lambda i: -rows[i][f"{by}_slope_per_min"])
     recs, rows = [recs[i] for i in order], [rows[i] for i in order]
     n = len(rows)
     xs = np.arange(n)
@@ -2128,11 +2128,6 @@ def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
     axes = axes[:, 0]
     for ax, p in zip(axes, props):
         ax.axhline(0, color="0.25", lw=1.3, ls=":", zorder=1)
-        for i in range(1, n):
-            if keys[i] != keys[i - 1]:
-                new_color = keys[i][0] != keys[i - 1][0]
-                ax.axvline(i - 0.5, color="0.35" if new_color else "0.7", lw=1.1 if new_color else 0.9,
-                           ls="-" if new_color else ":", zorder=0)
         for x, r, row in zip(xs, recs, rows):
             c = colors.get(rget(r, color_col), "0.5") if color_col else "#0072B2"
             m = markers.get(rget(r, marker_col), "o") if marker_col else "o"
@@ -2153,42 +2148,25 @@ def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
     axes[-1].set_xticklabels([str(row["slide"]) if numbered else row["sample"] for row in rows],
                              fontsize=9, rotation=0 if numbered and n <= 65 else 90)
     fig.align_ylabels(axes)
+    c_handles = [Line2D([], [], ls="", marker="o", color=c, markersize=7,
+                        label=value_label(color_col, v, roles)) for v, c in colors.items()]
     handles = [Line2D([], [], ls="", marker=m, color="0.35", markersize=7,
                       label=value_label(marker_col, v, roles)) for v, m in markers.items()]
     under = "number = slide in this deck" if numbered else "one column per sample"
-    order_word = "run order (earliest to latest)" if hours is not None or rows_in_run_order \
-        else "metadata order (run order not recorded)"
-    group_word = "subgroup" if marker_col else "group" if color_col else "panel"
     fig.suptitle(f"{datatype} — change over the run: linear-fit slope per sample ± 95% CI\n"
                  f"(n={n} samples; filled = CI excludes 0, hollow = CI includes 0; {under})\n"
-                 f"left to right within each {group_word}: {order_word}", fontsize=13, fontweight="bold")
-    if handles:
-        fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False,
-                   fontsize=10)
-    # group names under the axis, wrapped to their group's width
-    group_text = []
-    if color_col:
-        per_sample_pt = axes[-1].get_position().width * SLIDE_W_IN * 72 / n
-        for v, k in c_rank.items():
-            idx = [i for i, key in enumerate(keys) if key[0] == k]
-            if idx:
-                chars = max(8, int(len(idx) * per_sample_pt / 6))
-                group_text.append(((idx[0] + idx[-1]) / 2, colors[v], textwrap.fill(
-                    str(value_label(color_col, v, roles)), chars, break_long_words=False)))
-    fig.canvas.draw()
-    ticks_pt = max(t.get_window_extent().height for t in axes[-1].get_xticklabels()) * 72 / fig.dpi
-    for x, c, text in group_text:
-        axes[-1].annotate(text, (x, 0), xycoords=("data", "axes fraction"),
-                          xytext=(0, -ticks_pt - 10), textcoords="offset points", ha="center",
-                          va="top", fontsize=10, fontweight="bold", color=c)
-    fig.tight_layout(rect=(0, 0.045 if handles else 0, 1, 1), h_pad=0.6)
+                 f"all panels ordered by {_label_unit(labels.get(by, by))[0].lower()} slope, "
+                 f"most positive to most negative", fontsize=13, fontweight="bold")
+    if handles or c_handles:
+        fig.legend(handles=c_handles + handles, loc="lower center",
+                   ncol=min(len(c_handles + handles), 8), frameon=False, fontsize=10)
+    fig.tight_layout(rect=(0, 0.045 * int(np.ceil(len(c_handles + handles) / 8)), 1, 1), h_pad=0.6)
     _save(fig, f"{datatype}_time_slopes.png", fig_dir)
 
     # 2. boxplots of the same slopes
     styles = [(colors.get(rget(r, color_col), "0.5") if color_col else "#0072B2",
                markers.get(rget(r, marker_col), "o") if marker_col else "o") for r in recs]
-    handles = [Line2D([], [], ls="", marker="o", color=c, markersize=7,
-                      label=value_label(color_col, v, roles)) for v, c in colors.items()] + handles
+    handles = c_handles + handles
     numbers = [i for i, row in enumerate(rows) if row["slide"]]
     slope = {p: np.array([row[f"{p}_slope_per_min"] for row in rows]) for p in props}
     fig, axes = plt.subplots(1, len(props), figsize=(max(7, 5.4 * len(props)), 7.6), squeeze=False)
@@ -2271,6 +2249,8 @@ def cross_groups(records, prop, ylabel, datatype, fig_dir, *, cols, roles=None,
     cross_col = "-x-".join(cols)
     tagged = []
     for r in records:
+        if any(rget(r, c) is None for c in cols):      # not part of this cross
+            continue
         key = " | ".join(str(rget(r, c)) for c in cols)
         rr = dict(r)
         rr["meta"] = dict(r["meta"])
@@ -2281,44 +2261,375 @@ def cross_groups(records, prop, ylabel, datatype, fig_dir, *, cols, roles=None,
 
 
 # ---------------------------------------------------------------------------
+# Comparisons: which samples belong on which plot
+# ---------------------------------------------------------------------------
+# Plots are only ever sliced by metadata columns that describe conditions. Time (a 'time' role
+# column, run order, gaps between runs) never splits, holds or stratifies anything by default; to
+# split by designed time points the user pins the column to 'ordered' in ROLE_OVERRIDES.
+MAX_BOX_SAMPLES = 20      # more samples than this on one box plot -> split it, else one box per condition
+_GROUP_ROLES = ("boolean", "categorical", "ordered")
+
+
+def col_label(col) -> str:
+    """A column name for titles: 'meta_osmolyte' -> 'osmolyte', 'meta_contains_dmso' -> 'dmso'."""
+    return re.sub(r"^(meta_)?(contains_)?", "", str(col)) or str(col)
+
+
+def suggest_blanks(records, roles=None) -> dict:
+    """What a blank cell probably means in each grouping column that has some, for the user to
+    confirm into the driver's BLANKS (never applied automatically). 'none' (a control level) when
+    the blank samples are exactly the samples at one value of another column (e.g. no osmolyte
+    <-> 300 mOsm), else None (not applicable). {col: {n, total, suggest, why}}"""
+    roles = roles or infer_roles(records)
+    cols = [c for c, i in roles.items() if i["role"] in _GROUP_ROLES]
+    out = {}
+    for c in cols:
+        blank = {i for i, r in enumerate(records) if rget(r, c) is None}
+        if not blank or len(blank) == len(records):
+            continue
+        info = {"n": len(blank), "total": len(records), "suggest": None,
+                "why": "no other column explains the blanks"}
+        for o in cols:
+            for v in group_order(records, o, roles) if o != c else ():
+                if {i for i, r in enumerate(records) if rget(r, o) == v} == blank:
+                    info.update(suggest="none", why=f"blank exactly where {o} = {v}")
+        out[c] = info
+    return out
+
+
+def fill_blanks(records, blanks) -> list:
+    """Copies of `records` with blank cells of each column in `blanks` ({col: value}) set to that
+    value, making 'blank' a real level (usually the control, "none"). A column mapped to None (or
+    not listed) keeps its blanks: those samples are left out of comparisons that use the column."""
+    out = []
+    for r in records:
+        rr = dict(r, meta=dict(r["meta"]))
+        for c, v in (blanks or {}).items():
+            if v is not None and c in rr["meta"] and _is_blank(rr["meta"][c]):
+                rr["meta"][c] = v
+        out.append(rr)
+    return out
+
+
+def _levels(records, col) -> set:
+    return {rget(r, col) for r in records}
+
+
+def design_columns(records, roles=None, *, references=None, prefer=()) -> dict:
+    """The grouping columns that describe conditions, without the redundant ones. Returns
+    {use, dropped: {col: why}, determines: {(fine, coarse)}, refs}. Dropped: constant columns; one
+    of two columns carrying the same information (drug / dose when each drug has one dose; the one
+    in `prefer` or `references` is kept); vehicle flags (named like a control and true exactly
+    where every drug column is at its control); columns with a different value for every sample
+    when other columns exist. `determines`: each value of `fine` occurs at one value of `coarse`
+    (osmolyte -> osmolarity). `refs`: confirmed references, else suggest_references' guesses."""
+    roles = roles or infer_roles(records)
+    cols = [c for c, i in roles.items() if i["role"] in _GROUP_ROLES]
+    refs = {c: v for c, v in suggest_references(records, roles, cols).items() if v is not None}
+    refs.update({c: _match_value(records, c, v) for c, v in (references or {}).items()
+                 if c in cols and v is not None})
+    prefer = set(prefer) | set(references or {})
+    dropped = {c: "same value in every sample" for c in cols if len(_levels(records, c)) < 2}
+    use = [c for c in cols if c not in dropped]
+    unique = [c for c in use if len(_levels(records, c)) == len(records) and c not in prefer]
+    if len(records) > 2 and len(unique) < len(use):
+        for c in unique:
+            dropped[c] = "a different value for every sample"
+            use.remove(c)
+
+    def n_pairs(a, b):
+        return len({(rget(r, a), rget(r, b)) for r in records})
+    for a, b in itertools.combinations(list(use), 2):
+        if a in dropped or b in dropped:
+            continue
+        if n_pairs(a, b) == len(_levels(records, a)) == len(_levels(records, b)):
+            lose, keep = (a, b) if b in prefer and a not in prefer else (b, a)
+            dropped[lose] = f"same information as {keep}"
+            use.remove(lose)
+    for c in [c for c in use if roles[c]["role"] == "boolean" and c not in prefer
+              and _CONTROL_HINT.search(col_label(c))]:
+        on = [str(rget(r, c)).strip().lower() in _TRUTHY for r in records]
+        others = [o for o in use if o != c and o in refs]
+        for k in (1, 2, 3):
+            hit = next((d for d in itertools.combinations(others, k) if on == [
+                all(rget(r, o) == refs[o] for o in d) for r in records]), None)
+            if hit:
+                dropped[c] = f"vehicle flag: yes exactly where {' and '.join(hit)} = control"
+                use.remove(c)
+                break
+    det = {(a, b) for a in use for b in use if a != b
+           and n_pairs(a, b) == len(_levels(records, a)) > len(_levels(records, b))}
+    for fine, coarse in sorted(det):       # no osmolyte <-> 300 mOsm: 300 is osmolarity's control
+        if coarse not in refs and fine in refs:
+            v = next((rget(r, coarse) for r in records if rget(r, fine) == refs[fine]), None)
+            if v is not None:
+                refs[coarse] = v
+    return {"use": use, "dropped": dropped, "determines": det, "refs": refs}
+
+
+def _trim_cross(recs, a, b, refs=None) -> list:
+    """Only the levels of a and b that were really crossed (each seen with >= 2 levels of the
+    other). With `refs`, samples at the control of both columns are kept as well (dmso at dose 0)."""
+    ctrl = [r for r in recs if refs and a in refs and b in refs
+            and rget(r, a) == refs[a] and rget(r, b) == refs[b]]
+    while True:
+        by_a, by_b = {}, {}
+        for r in recs:
+            by_a.setdefault(rget(r, a), set()).add(rget(r, b))
+            by_b.setdefault(rget(r, b), set()).add(rget(r, a))
+        kept = [r for r in recs if len(by_a[rget(r, a)]) > 1 and len(by_b[rget(r, b)]) > 1]
+        if len(kept) == len(recs):
+            break
+        recs = kept
+    if not recs:
+        return []
+    ids = {id(r) for r in recs} | {id(r) for r in ctrl}
+    return ids
+
+
+def scope_comparison(records, cols, roles=None, *, design=None, keep_control=True) -> dict:
+    """The samples relevant to a comparison across `cols` (one column, or two crossed):
+    1. samples with a value in every compared column;
+    2. every other varying condition column held at its control (else at its most common value that
+       leaves something to compare). When the control samples have their own value there (dmso is
+       always dose 0) they are kept and only the other samples are held;
+    3. for a cross, only levels that have a counterpart (+ the double control, keep_control=True).
+    A finer version of a compared column (osmolyte, when comparing osmolarity) can't be held: it is
+    listed in `pools`. Time columns are never held. Returns {cols, records, n, total, held, pools,
+    refs}; records keep their metadata order."""
+    roles = roles or infer_roles(records)
+    design = design or design_columns(records, roles, prefer=cols)
+    refs, det, cols = design["refs"], design["determines"], tuple(cols)
+
+    def finish(recs):
+        if len(cols) == 2:
+            ids = _trim_cross(recs, *cols, refs if keep_control else None)
+            recs = [r for r in recs if id(r) in ids] if ids else []
+        return recs if recs and all(len(_levels(recs, c)) > 1 for c in cols) else []
+
+    recs = [r for r in records if all(rget(r, c) is not None for c in cols)]
+    held, pools = {}, []
+    for c in design["use"]:
+        if c in cols or any((k, c) in det for k in cols) or len(_levels(recs, c)) < 2:
+            continue
+        if any((c, k) in det for k in cols):
+            pools.append(c)
+            continue
+        ctrl = [r for r in recs if all(k in refs and rget(r, k) == refs[k] for k in cols)]
+        rest = [r for r in recs if not any(r is x for x in ctrl)]
+        own = bool(ctrl and rest) and not (_levels(ctrl, c) & _levels(rest, c))
+        pool = rest if own else recs
+        vals = [rget(r, c) for r in pool]
+        order = [refs[c]] if c in refs and refs[c] in vals else []
+        order += sorted((v for v in dict.fromkeys(vals) if v not in order),
+                        key=lambda v: -vals.count(v))
+        for v in order:
+            ids = {id(r) for r in pool if rget(r, c) == v} | ({id(r) for r in ctrl} if own else set())
+            sub = [r for r in recs if id(r) in ids]
+            if finish(sub):
+                if len(sub) < len(recs):
+                    held[c] = v
+                recs = sub
+                break
+        else:
+            pools.append(c)
+    recs = finish(recs)
+    groups = {}
+    for r in recs:
+        groups.setdefault(tuple(rget(r, c) for c in cols), []).append(r)
+    pools = [c for c in pools if any(len(_levels(g, c)) > 1 for g in groups.values())]
+    return {"cols": cols, "records": recs, "n": len(recs), "total": len(records),
+            "pool_refs": {c: refs[c] for c in pools if c in refs},
+            "groups": {k: len(g) for k, g in groups.items()}, "held": held, "pools": pools,
+            "refs": {c: refs[c] for c in cols if c in refs and refs[c] in _levels(recs, c)}}
+
+
+def scope_note(scope, roles=None) -> str:
+    """Title text for what a scope holds fixed / pools: 'only: 300, no 10uM-eipa'."""
+    parts = []
+    if scope["held"]:
+        parts.append("only: " + ", ".join(
+            f"{col_label(c)} {value_label(c, v, roles)}" if (roles or {}).get(c, {}).get("role")
+            != "boolean" else value_label(c, v, roles) for c, v in scope["held"].items()))
+    if scope["pools"]:
+        parts.append("pools different " + ", ".join(col_label(c) for c in scope["pools"]))
+    return "; ".join(parts)
+
+
+def _level_order(records, col, roles, refs) -> list:
+    """Values of `col` with its control first, then in role order."""
+    vals = group_order(records, col, roles)
+    ref = refs.get(col)
+    return [ref] + [v for v in vals if v != ref] if ref in vals else vals
+
+
+def split_comparison(scope, roles=None, *, max_samples=MAX_BOX_SAMPLES) -> list:
+    """The box plots of one comparison: [{records, collapse}]. Up to `max_samples` samples -> one
+    plot, a box per sample. More -> split by one of the compared columns, its control repeated on
+    every plot, if that gets EVERY plot to max_samples (the column giving fewest plots). Otherwise
+    a single plot with one box per condition (collapse=True). Never split by time or run order."""
+    recs = scope["records"]
+    if len(recs) <= max_samples:
+        return [{"records": recs, "collapse": False}]
+    best = None
+    for c in scope["cols"]:
+        levels = _level_order(recs, c, roles, scope["refs"])
+        count = {v: sum(rget(r, c) == v for r in recs) for v in levels}
+        base = levels[:1] if c in scope["refs"] else []
+        chunks = [[]]
+        for v in levels[len(base):]:
+            if chunks[-1] and sum(count[x] for x in base + chunks[-1] + [v]) > max_samples:
+                chunks.append([])
+            chunks[-1].append(v)
+        if any(sum(count[x] for x in base + ch) > max_samples or len(base + ch) < 2
+               for ch in chunks) and not (len(scope["cols"]) == 2 and all(
+                   sum(count[x] for x in base + ch) <= max_samples for ch in chunks)):
+            continue
+        if best is None or len(chunks) < len(best):
+            best = [{"records": [r for r in recs if rget(r, c) in base + ch], "collapse": False}
+                    for ch in chunks]
+    return best or [{"records": recs, "collapse": True}]
+
+
+def suggest_comparisons(records, roles=None, *, references=None,
+                        max_samples=MAX_BOX_SAMPLES) -> dict:
+    """Candidate box-plot comparisons for the user to pick from: {single: [...], cross: [...]},
+    each a scope_comparison + `plots` (number of box plots) and `collapse`. Best first:
+    comparisons that don't pool a finer column, then the most samples."""
+    roles = roles or infer_roles(records)
+    design = design_columns(records, roles, references=references)
+    out = {"single": [], "cross": []}
+    for k, name in ((1, "single"), (2, "cross")):
+        for cols in itertools.combinations(design["use"], k):
+            if k == 2 and (cols in design["determines"] or cols[::-1] in design["determines"]):
+                continue
+            s = scope_comparison(records, cols, roles, design=design)
+            if s["n"] == 0:
+                continue
+            plots = split_comparison(s, roles, max_samples=max_samples)
+            out[name].append(dict(s, plots=len(plots), collapse=plots[0]["collapse"]))
+        out[name].sort(key=lambda s: (len(s["pools"]), -s["n"]))
+    return out
+
+
+def _axes_of(scope) -> tuple:
+    """(outer, effect) columns of a comparison: a cross is drawn and tested as `effect` (the column
+    with fewer levels, e.g. drug) within each level of `outer`. A single column has no outer."""
+    if len(scope["cols"]) == 1:
+        return None, scope["cols"][0]
+    a, b = scope["cols"]
+    na, nb = len(_levels(scope["records"], a)), len(_levels(scope["records"], b))
+    return (a, b) if na >= nb else (b, a)
+
+
+def _file_tag(cols) -> str:
+    return re.sub(r'[\\/:*?"<>|\s]+', "-", "-x-".join(map(str, cols)))
+
+
+def comparison_plot(records, prop, ylabel, datatype, fig_dir, *, scope, roles=None, kind="box",
+                    max_samples=MAX_BOX_SAMPLES) -> None:
+    """Box (or ridge) plots of one scoped comparison (scope_comparison), split by
+    split_comparison. Single column: colored by group, control first. Cross: grouped by the outer
+    column (bold labels), colored by the effect column. One box per sample ('#k' = k-th sample of
+    its group in metadata order; in a pooled group, the value of the pooled column), or, when the plot can't get to `max_samples` samples, one box per
+    condition over its pooled cells with each sample's median as a dot. `records` is unused (the
+    scope holds them). File: {datatype}_{prop}_{kind}_by_{cols}[_p<k>of<n>].png"""
+    roles = roles or infer_roles(scope["records"])
+    outer, effect = _axes_of(scope)
+    colors = color_map_for(scope["records"], effect, roles)
+
+    def _pool_text(r):                       # what tells the samples of a pooled group apart
+        return ", ".join(value_label(c, rget(r, c), roles) for c in scope["pools"]
+                         if rget(r, c) not in (None, scope["pool_refs"].get(c)))
+    plots = split_comparison(scope, roles, max_samples=max_samples)
+    for k, plot in enumerate(plots, 1):
+        recs = _with_prop(plot["records"], prop)
+        conds = []                                             # (outer value, effect value, records)
+        for o in (_level_order(recs, outer, roles, scope["refs"]) if outer else [None]):
+            for e in _level_order(recs, effect, roles, scope["refs"]):
+                rs = [r for r in recs if rget(r, effect) == e and (not outer or rget(r, outer) == o)]
+                if rs:
+                    conds.append((o, e, rs))
+        if not conds:
+            continue
+        arrays, labels, cols, keys, dots = [], [], [], [], []
+        for o, e, rs in conds:
+            name = value_label(effect, e, roles)
+            rows = [(np.concatenate([r["props"][prop] for r in rs]),
+                     f"{name}\n({len(rs)} sample{'s' * (len(rs) > 1)})")] if plot["collapse"] else [
+                (r["props"][prop], name + (f" · {which}" if (which := _pool_text(r)) else
+                                           f" #{i}" if len(rs) > 1 else ""))
+                for i, r in enumerate(rs, 1)]
+            for a, lab in rows:
+                arrays.append(a)
+                labels.append(lab if kind == "box" or not outer
+                              else f"{value_label(outer, o, roles)} | {lab}")
+                cols.append(colors.get(e, FALLBACK_COLOR))
+                keys.append(o)
+            dots.append([np.median(r["props"][prop]) for r in rs])
+        if kind == "box":
+            fig, ax = plt.subplots(figsize=box_figsize(len(arrays), min_w=7.0))
+            draw_boxes(ax, arrays, labels, cols, ylabel, sep_keys=keys if outer else None,
+                       sep_label_fn=(lambda v: value_label(outer, v, roles)) if outer else None)
+            if plot["collapse"]:
+                for i, meds in enumerate(dots):
+                    ax.scatter(i + np.linspace(-0.2, 0.2, len(meds)) if len(meds) > 1 else [i],
+                               meds, s=30, color="white", edgecolor="black", linewidths=1, zorder=6)
+        else:
+            fig, ax = plt.subplots(figsize=ridge_figsize(len(arrays)))
+            draw_ridge(ax, arrays, labels, cols, ylabel)
+        fsuf, tsuf = _page_tag(k, len(plots))
+        title = f"{datatype} {prop} — by {' × '.join(col_label(c) for c in scope['cols'])}{tsuf}"
+        sub = [scope_note(scope, roles)] if scope_note(scope, roles) else []
+        if plot["collapse"]:
+            sub.append("one box per condition (all its cells)"
+                       + ("; dots = sample medians" if kind == "box" else ""))
+        ax.set_title("\n".join([title, *sub]), fontsize=10)
+        _save(fig, f"{datatype}_{prop}_{kind}_by_{_file_tag(scope['cols'])}{fsuf}.png", fig_dir)
+
+
+# ---------------------------------------------------------------------------
 # Grid search: two columns varied jointly -> heatmap of per-sample means
 # ---------------------------------------------------------------------------
-_GRID_ROLES = ("boolean", "categorical", "ordered")
-
-
-def suggest_grids(records, roles=None, *, min_coverage=0.75, exclude=()) -> list:
-    """Detect pairs of annotation columns that look like a GRID SEARCH (two parameters varied
-    together across samples), for grid_heatmap. Only a SUGGESTION — never plotted by default; the
-    user must confirm before a pair goes into build_plan(grid_pairs=...).
-    A pair (a, b) qualifies when both are boolean/categorical/ordered with >= 2 levels (>= 3 on at
-    least one), the samples actually cross them (more distinct combos than either column has
-    levels, so the two aren't 1:1 / confounded), and >= `min_coverage` of the a x b combos exist.
-    Time columns are never proposed. The column with more levels goes on x (ties: metadata order).
-    Returns [{cols:(x, y), shape:(nx, ny), filled, coverage, repeats:{(xv, yv): n}}], best first."""
+def detect_grids(records, roles=None, *, references=None, min_coverage=0.75, exclude=()) -> tuple:
+    """(grids, skipped): the column pairs that get a heatmap, and [(cols, why not)] for crossed
+    pairs that don't. After design_columns drops redundant columns and scope_comparison holds the
+    others at control, a pair qualifies when, on its really crossed levels:
+    1. it is at least 3 x 2 (a 2 x 2 is clearer as a box plot);
+    2. >= `min_coverage` of the blocks have a sample;
+    3. blocks are clean: samples sharing a block have the same value in every other condition
+       column (time and replicate aside).
+    Time columns are never an axis. Grids: scope_comparison dicts with cols = (x, y), x the longer
+    axis, + shape, filled, coverage, repeats {(xv, yv): n}; best first."""
     roles = roles or infer_roles(records)
-    cands = [c for c, i in roles.items() if i["role"] in _GRID_ROLES and c not in exclude
-             and len(group_order(records, c, roles)) >= 2]
-    out = []
-    for i, a in enumerate(cands):
-        for b in cands[i + 1:]:
-            recs = [r for r in records if rget(r, a) is not None and rget(r, b) is not None]
-            na, nb = len(group_order(recs, a, roles)), len(group_order(recs, b, roles))
-            if max(na, nb) < 3:
-                continue
-            counts = {}
-            for r in recs:
-                key = (rget(r, a), rget(r, b))
-                counts[key] = counts.get(key, 0) + 1
-            if len(counts) <= max(na, nb):
-                continue
-            coverage = len(counts) / (na * nb)
-            if coverage < min_coverage:
-                continue
-            x, y, nx, ny = (a, b, na, nb) if na >= nb else (b, a, nb, na)
-            repeats = {(k if x == a else k[::-1]): n for k, n in counts.items() if n > 1}
-            out.append({"cols": (x, y), "shape": (nx, ny), "filled": len(counts),
-                        "coverage": coverage, "repeats": repeats})
-    return sorted(out, key=lambda s: (-s["coverage"], -s["filled"]))
+    design = design_columns(records, roles, references=references)
+    grids, skipped = [], []
+    for a, b in itertools.combinations([c for c in design["use"] if c not in exclude], 2):
+        if (a, b) in design["determines"] or (b, a) in design["determines"]:
+            continue
+        s = scope_comparison(records, (a, b), roles, design=design, keep_control=False)
+        if not s["n"]:
+            continue
+        na, nb = len(_levels(s["records"], a)), len(_levels(s["records"], b))
+        cov = len(s["groups"]) / (na * nb)
+        if max(na, nb) < 3:
+            skipped.append(((a, b), "only 2 × 2"))
+        elif s["pools"]:
+            skipped.append(((a, b), "blocks mix different " + ", ".join(s["pools"])))
+        elif cov < min_coverage:
+            skipped.append(((a, b), f"only {cov:.0%} of blocks have a sample"))
+        else:
+            if nb > na:
+                s = dict(s, cols=(b, a), groups={k[::-1]: n for k, n in s["groups"].items()})
+                na, nb = nb, na
+            grids.append(dict(s, shape=(na, nb), filled=len(s["groups"]), coverage=cov,
+                              repeats={k: n for k, n in s["groups"].items() if n > 1}))
+    return sorted(grids, key=lambda s: (-s["coverage"], -s["filled"])), skipped
+
+
+def suggest_grids(records, roles=None, **kw) -> list:
+    """The grids detect_grids finds (see there for the rule)."""
+    return detect_grids(records, roles, **kw)[0]
 
 
 def _grid_tick(col, value, roles) -> str:
@@ -2351,28 +2662,60 @@ def _grid_fmt(values) -> str:
     return f"{{:.{dec}f}}"
 
 
-def _annotate_cells(ax, arr, cmap, norm, fmt, notes=None) -> None:
-    """Print each finite cell's value (plus an optional small note line) in a contrasting color."""
-    for (i, j), v in np.ndenumerate(arr):
-        if not np.isfinite(v):
-            continue
-        r, g, b, _ = cmap(norm(v))
-        color = "white" if 0.299 * r + 0.587 * g + 0.114 * b < 0.5 else "black"
-        note = (notes or {}).get((i, j))
-        ax.text(j, i, fmt.format(v) + (f"\n{note}" if note else ""), ha="center", va="center",
-                fontsize=8 if note else 10, color=color)
+def _ink_on(rgba) -> str:
+    r, g, b, _ = rgba
+    return "white" if 0.299 * r + 0.587 * g + 0.114 * b < 0.5 else "black"
+
+
+def _stars(p) -> str:
+    return "***" if p < 0.001 else "**" if p < 0.01 else "*" if p < 0.05 else ""
+
+
+def heatmap_stats(cell, stats, cols) -> dict:
+    """Each heatmap block against its control block. `cell`: {(xv, yv): [one value per sample]}
+    (the values the heatmap averages). `stats`: {"axis": col, "ref": value} = compare with the
+    block at that value of `col` in the same row / column, or {"cell": (xv, yv)} = one control block
+    for the whole grid. Welch's t-test on the (log) per-sample values, >= 2 samples on both sides,
+    BH-adjusted across every block tested in this heatmap. Returns {(xv, yv): {is_ref, ref, p,
+    p_adj, why}}; p_adj is NaN and `why` says why when a block could not be tested."""
+    out = {}
+    for key in cell:
+        if "cell" in stats:
+            ref = tuple(stats["cell"])
+        else:
+            i = cols.index(stats["axis"])
+            ref = tuple(stats["ref"] if j == i else v for j, v in enumerate(key))
+        row = {"is_ref": key == ref, "ref": ref, "p": np.nan, "p_adj": np.nan, "why": ""}
+        if key != ref:
+            n, nr = len(cell[key]), len(cell.get(ref, []))
+            if nr == 0:
+                row["why"] = "no control"
+            elif n < 2 or nr < 2:
+                row["why"] = "n=1" if n < 2 else "control n=1"
+            else:
+                row["p"], test = _welch_p(cell[key], cell[ref])
+                row["why"] = "" if np.isfinite(row["p"]) else test
+        out[key] = row
+    for key, q in zip(out, _bh([row["p"] for row in out.values()])):
+        out[key]["p_adj"] = q
+    return out
 
 
 def grid_heatmap(records, prop, label, datatype, fig_dir, *, cols, roles=None, agg="mean",
-                 show_repeats=False, cmap="viridis", fmt=None) -> None:
-    """GRID SEARCH over two jointly-varied columns: a heatmap with cols[0] on x and cols[1] on y.
-    Each sample is reduced to one number (agg='mean' of its cells, or 'median'); each grid cell is
-    that sample value, or — when several samples share the cell (typically a control condition
-    re-run through the session) — the average of those samples, marked 'mean of n=k'. Missing
-    combinations are grey. show_repeats=True adds a side panel on the SAME color scale showing
-    each repeated sample individually, in run order (to check control drift over the session).
-    Use only when the user confirmed the grid (see suggest_grids) — never added by default.
-    File: {datatype}_{prop}_heatmap_{colX}-x-{colY}.png"""
+                 individual=True, stats=None, note=None, cmap="viridis", fmt=None,
+                 show_repeats=None) -> None:
+    """Heatmap over two crossed columns, cols[0] on x and cols[1] on y, as two figures on one color
+    scale. 1. Averaged: each sample is reduced to one number (agg='mean' of its cells, or
+    'median') and a block shows the mean of its samples, each counting equally, with their number
+    n. Missing combinations are grey. 2. Individual (default, skipped when every block has one
+    sample): the same grid with each block divided into one tile per sample, in metadata order.
+    stats: compare blocks with a control (heatmap_stats). Significant blocks get a bold outline and
+    * / ** / *** (BH-adjusted p < 0.05 / 0.01 / 0.001), controls 'ref', tested but not significant
+    'ns', and blocks that can't be tested say 'not tested' and why. Table:
+    <fig_dir>/stats/{datatype}_{prop}_heatmap_{colX}-x-{colY}.csv.
+    Pass the records of a detect_grids grid (already scoped); `note` goes in the title.
+    show_repeats: retired (the individual figure replaced its side panel), ignored.
+    Files: {datatype}_{prop}_heatmap_{colX}-x-{colY}.png, ..._samples.png"""
     x_col, y_col = cols
     recs = [r for r in _with_prop(records, prop)
             if rget(r, x_col) is not None and rget(r, y_col) is not None]
@@ -2381,79 +2724,109 @@ def grid_heatmap(records, prop, label, datatype, fig_dir, *, cols, roles=None, a
     roles = roles or infer_roles(records)
     stat = {"mean": np.mean, "median": np.median}[agg]
     xs, ys = group_order(recs, x_col, roles), group_order(recs, y_col, roles)
-    time_col = _find_time_col(records, roles)
-
-    cell = {}                                       # (xv, yv) -> [records], in run order
-    for r in (sort_records(recs, [time_col], roles) if time_col else recs):
-        cell.setdefault((rget(r, x_col), rget(r, y_col)), []).append(r)
-    grid = np.full((len(ys), len(xs)), np.nan)
-    notes = {}
-    for (xv, yv), rs in cell.items():
-        i, j = ys.index(yv), xs.index(xv)
-        grid[i, j] = np.mean([stat(r["props"][prop]) for r in rs])
-        if len(rs) > 1:
-            notes[(i, j)] = f"(mean of n={len(rs)})"
-    repeated = [(k, rs) for k, rs in cell.items() if len(rs) > 1] if show_repeats else []
-
-    rep_arr = None
-    if repeated:
-        width = max(len(rs) for _, rs in repeated)
-        rep_arr = np.full((len(repeated), width), np.nan)
-        for i, (_, rs) in enumerate(repeated):
-            rep_arr[i, :len(rs)] = [stat(r["props"][prop]) for r in rs]
-    shown = np.concatenate([grid.ravel()] + ([rep_arr.ravel()] if rep_arr is not None else []))
-    finite = shown[np.isfinite(shown)]
-    vmin, vmax = finite.min(), finite.max()
+    if stats:
+        if "cell" in stats:
+            stats = {"cell": (_match_value(recs, x_col, stats["cell"][0]),
+                              _match_value(recs, y_col, stats["cell"][1]))}
+        else:
+            stats = dict(stats, ref=_match_value(recs, stats["axis"], stats["ref"]))
+        # controls first on their axis
+        first = dict(zip(cols, stats["cell"])) if "cell" in stats else {stats["axis"]: stats["ref"]}
+        xs = [v for v in xs if v == first.get(x_col)] + [v for v in xs if v != first.get(x_col)]
+        ys = [v for v in ys if v == first.get(y_col)] + [v for v in ys if v != first.get(y_col)]
+    cell = {}                                       # (xv, yv) -> [one value per sample]
+    for r in recs:
+        cell.setdefault((rget(r, x_col), rget(r, y_col)), []).append(float(stat(r["props"][prop])))
+    values = np.concatenate([np.asarray(v) for v in cell.values()])
+    vmin, vmax = values.min(), values.max()
     if vmin == vmax:
         vmin, vmax = vmin - 0.5, vmax + 0.5
-    fmt = fmt or _grid_fmt(finite)
-    cm = plt.get_cmap(cmap).copy()
-    cm.set_bad("#e6e6e6")
-    norm = plt.Normalize(vmin, vmax)
+    fmt = fmt or _grid_fmt(values)
+    cm, norm = plt.get_cmap(cmap), plt.Normalize(vmin, vmax)
+    tests = heatmap_stats(cell, stats, cols) if stats else {}
+    tag = f"{datatype}_{prop}_heatmap_{_file_tag(cols)}"
+    if tests:
+        d = Path(fig_dir) / "stats"
+        d.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{x_col: k[0], y_col: k[1], "n_samples": len(cell[k]),
+                       f"{agg}_of_samples": np.mean(cell[k]), "control": " | ".join(map(str, t["ref"])),
+                       "is_control": t["is_ref"], "p": t["p"], "p_adj_BH": t["p_adj"],
+                       "not_tested": t["why"]} for k, t in tests.items()]
+                     ).to_csv(d / f"{tag}.csv", index=False)
 
-    grid_w = max(4.0, 1.25 * len(xs))
-    h = max(3.5, 0.85 * len(ys) + 1.8)
-    if rep_arr is not None:
-        rep_w = max(2.5, 1.4 * rep_arr.shape[1])
-        # constrained layout: the repeat panel's long "x | y" row labels need room between the
-        # panels, which a fixed wspace doesn't give (they ran into the main grid)
-        fig, (ax, axr) = plt.subplots(1, 2, figsize=(grid_w + rep_w + 2.5, h), layout="constrained",
-                                      gridspec_kw=dict(width_ratios=[grid_w, rep_w]))
-    else:
-        fig, ax = plt.subplots(figsize=(grid_w + 2, h))
-        axr = None
-
-    im = ax.imshow(np.ma.masked_invalid(grid), cmap=cm, norm=norm, aspect="auto")
-    _annotate_cells(ax, grid, cm, norm, fmt, notes)
-    ax.set_xticks(range(len(xs)), [_grid_tick(x_col, v, roles) for v in xs])
-    ax.set_yticks(range(len(ys)), [_grid_tick(y_col, v, roles) for v in ys])
-    ax.set_xlabel(x_col)
-    ax.set_ylabel(y_col)
-
-    if axr is not None:
-        axr.imshow(np.ma.masked_invalid(rep_arr), cmap=cm, norm=norm, aspect="auto")
-        # label each repeat by whatever annotation is left to tell them apart (else sample name):
-        # on the x ticks when there's one repeated condition, else inside each cell
-        rep_labels = [[_wrap_label(_leftover_label(r, roles, {x_col, y_col})) for r in rs]
-                      for _, rs in repeated]
-        ticks = [f"#{j + 1}" for j in range(rep_arr.shape[1])]
-        if len(repeated) == 1:
-            ticks = [f"{t}\n{lab}" for t, lab in zip(ticks, rep_labels[0])]
-            _annotate_cells(axr, rep_arr, cm, norm, fmt)
-        else:
-            _annotate_cells(axr, rep_arr, cm, norm, fmt, {
-                (i, j): lab for i, labs in enumerate(rep_labels) for j, lab in enumerate(labs)})
-        axr.set_yticks(range(len(repeated)),
-                       [f"{_grid_tick(x_col, xv, roles)} | {_grid_tick(y_col, yv, roles)}"
-                        for (xv, yv), _ in repeated])
-        axr.set_xticks(range(rep_arr.shape[1]), ticks, fontsize=FS_TICK if len(repeated) == 1 else None)
-        axr.set_xlabel("repeat, in run order")
-        axr.set_title("Repeated controls (individually)", fontsize=10)
-        fig.colorbar(im, ax=[ax, axr], label=label, fraction=0.04, pad=0.03)
-    else:
-        fig.colorbar(im, ax=ax, label=label, fraction=0.05, pad=0.03)
-    ax.set_title(f"{datatype} {prop} — {agg} per sample, {x_col} × {y_col}", fontsize=10)
-    _save(fig, f"{datatype}_{prop}_heatmap_{x_col}-x-{y_col}.png", fig_dir)
+    most = max(map(len, cell.values()))
+    for kind in ("mean", "samples") if individual and most > 1 else ("mean",):
+        # tiles per block: a common layout, wide enough for a printed value in each
+        tc = min(most, 4) if kind == "samples" else 1
+        tr = int(np.ceil(most / tc)) if kind == "samples" else 1
+        fig, ax = plt.subplots(figsize=(max(6.5, len(xs) * max(1.7, 0.62 * tc) + 2.6),
+                                        max(4.0, len(ys) * max(1.15, 0.42 * tr) + 2.0)))
+        for i, yv in enumerate(ys):
+            for j, xv in enumerate(xs):
+                vals = cell.get((xv, yv))
+                x0, y0 = j - 0.5, i - 0.5
+                if vals is None:
+                    ax.add_patch(Rectangle((x0, y0), 1, 1, facecolor="#e6e6e6", edgecolor="white"))
+                    continue
+                if kind == "samples":
+                    nc = min(len(vals), tc)
+                    nr = int(np.ceil(len(vals) / nc))
+                    for k, v in enumerate(vals):
+                        ri, ci = divmod(k, nc)
+                        in_row = nc if ri < nr - 1 else len(vals) - nc * (nr - 1)
+                        w, h = 1 / in_row, 1 / nr
+                        c = cm(norm(v))
+                        ax.add_patch(Rectangle((x0 + ci * w, y0 + ri * h), w, h, facecolor=c,
+                                               edgecolor="white", lw=0.6))
+                        ax.text(x0 + (ci + 0.5) * w, y0 + (ri + 0.5) * h, fmt.format(v), ha="center",
+                                va="center", fontsize=8, color=_ink_on(c))
+                    ax.add_patch(Rectangle((x0, y0), 1, 1, fill=False, edgecolor="white", lw=4))
+                    continue
+                v = np.mean(vals)
+                c = cm(norm(v))
+                ax.add_patch(Rectangle((x0, y0), 1, 1, facecolor=c, edgecolor="white", lw=2))
+                t = tests.get((xv, yv))
+                mark = ""
+                if t:
+                    mark = ("ref" if t["is_ref"] else f"not tested\n({t['why']})" if t["why"]
+                            else _stars(t["p_adj"]) or "ns")
+                    if _stars(t["p_adj"]) and not t["is_ref"]:
+                        for lw, col in ((6, "black"), (2, "white")):
+                            ax.add_patch(Rectangle((x0 + 0.04, y0 + 0.04), 0.92, 0.92, fill=False,
+                                                   edgecolor=col, lw=lw, zorder=4))
+                star = mark.startswith("*")
+                ink = _ink_on(c)
+                ax.text(j, i - (0.22 if mark else 0.1), fmt.format(v), ha="center", va="center",
+                        fontsize=11, color=ink)
+                ax.text(j, i + (0.0 if mark else 0.18), f"n={len(vals)}", ha="center", va="center",
+                        fontsize=8, color=ink)
+                if mark:
+                    ax.text(j, i + 0.26, mark, ha="center", va="center", color=ink,
+                            fontsize=16 if star else 8, fontweight="bold" if star else None)
+        ax.set_xlim(-0.5, len(xs) - 0.5)
+        ax.set_ylim(len(ys) - 0.5, -0.5)
+        for s in ax.spines.values():
+            s.set_visible(False)
+        ax.tick_params(length=0)
+        ax.set_xticks(range(len(xs)), [_wrap_label(_grid_tick(x_col, v, roles), 16) for v in xs])
+        ax.set_yticks(range(len(ys)), [_wrap_label(_grid_tick(y_col, v, roles), 16) for v in ys])
+        ax.set_xlabel(col_label(x_col))
+        ax.set_ylabel(col_label(y_col))
+        fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cm), ax=ax, label=label, fraction=0.05,
+                     pad=0.03)
+        what = (f"{agg} of each sample, one tile per sample (metadata order)" if kind == "samples"
+                else f"mean of sample {agg}s; n = samples")
+        lines = [f"{datatype} {prop} — {col_label(x_col)} × {col_label(y_col)}: {what}"]
+        if note:
+            lines.append(note)
+        if tests and kind == "mean":
+            vs = (" | ".join(_grid_tick(c, v, roles) for c, v in zip(cols, stats["cell"]))
+                  if "cell" in stats else f"{_grid_tick(stats['axis'], stats['ref'], roles)} "
+                  f"in the same {'row' if stats['axis'] == x_col else 'column'}")
+            lines.append(f"outlined: differs from {vs} (Welch t on sample {agg}s, BH-adj. "
+                         f"* p<0.05, ** p<0.01, *** p<0.001)")
+        ax.set_title("\n".join(lines), fontsize=9)
+        _save(fig, f"{tag}{'_samples' if kind == 'samples' else ''}.png", fig_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -2463,9 +2836,10 @@ def grid_heatmap(records, prop, label, datatype, fig_dir, *, cols, roles=None, a
 # is "significant". So each sample is reduced to its quantiles (median etc.), a group's value is
 # the mean of its samples' values, and uncertainty comes from a hierarchical bootstrap (resample
 # samples, and cells within each sample). Comparisons are made WITHIN strata: any other annotation
-# column genuinely crossed with the grouping column (e.g. time when every drug was sampled at every
-# time) splits the comparison, so a group is only compared to the reference at the same stratum.
-_STAT_ROLES = ("boolean", "categorical", "ordered", "time")
+# column genuinely crossed with the grouping column (e.g. media when every drug was tested in every
+# medium) splits the comparison, so a group is only compared to the reference at the same stratum.
+# Time is never a stratum: plots and comparisons are only sliced by condition columns.
+_STAT_ROLES = ("boolean", "categorical", "ordered")
 STAT_QUANTILES = np.round(np.linspace(0.1, 0.9, 9), 2)   # deciles 10..90 (index 4 = median)
 _MEDIAN_I = 4
 _BOOT_CACHE = {}
@@ -2516,7 +2890,7 @@ def _match_value(records, col, value):
 
 
 def strata_cols(records, group_col, roles=None) -> list:
-    """Other annotation columns (boolean / categorical / ordered / time) genuinely CROSSED with
+    """Other annotation columns (boolean / categorical / ordered, never time) genuinely CROSSED with
     `group_col` — more distinct (group, value) combos than either has levels — so a fair
     comparison holds them fixed. A column nested in / confounded with `group_col` (e.g. a dose
     that only the drug samples have) or constant is not a stratum."""
@@ -2744,7 +3118,8 @@ def _stats_path(fig_dir, datatype, prop, group_col) -> Path:
 
 def replicate_summary(records, prop, ylabel, datatype, fig_dir, *, group_col, roles=None,
                       reference=None, strata="auto", colors=None, max_cells=400, n_boot=500,
-                      seed=0) -> None:
+                      seed=0,
+                      name=None, note=None) -> None:
     """Replicate-aware comparison across `group_col`: one position per (stratum, group) — see
     strata_cols — with every sample's median as a dot, the mean ± SD of those medians as a black
     bar, and a faint cloud of up to `max_cells` cells per sample behind. With `reference` (the
@@ -2752,7 +3127,9 @@ def replicate_summary(records, prop, ylabel, datatype, fig_dir, *, group_col, ro
     the same stratum (compare_to_reference) and the stats table is written to
     <fig_dir>/stats/{datatype}_{prop}_stats_by_{group_col}.csv. Strata are the bold labels under
     the axis; ticks show only the group value and its sample count.
-    File: {datatype}_{prop}_repsummary_by_{group_col}.png"""
+    File: {datatype}_{prop}_repsummary_by_{group_col}.png `name`: replaces group_col in the
+    file names; `note`: extra title text (what a scoped comparison holds fixed)."""
+    note_txt = f" — {note}" if note else ""
     recs = [r for r in _with_prop(records, prop) if rget(r, group_col) is not None]
     if not recs:
         return
@@ -2763,7 +3140,7 @@ def replicate_summary(records, prop, ylabel, datatype, fig_dir, *, group_col, ro
         res = compare_to_reference(recs, prop, group_col, reference, roles=roles, strata=strata,
                                    n_boot=n_boot, seed=seed)
         scols, ref = res["strata_cols"], res["reference"]
-        stats_table(res).to_csv(_stats_path(fig_dir, datatype, prop, group_col), index=False)
+        stats_table(res).to_csv(_stats_path(fig_dir, datatype, prop, name or group_col), index=False)
     else:
         scols = strata_cols(recs, group_col, roles) if strata == "auto" else list(strata or ())
     positions = _positions(recs, group_col, scols, roles, ref)
@@ -2801,22 +3178,25 @@ def replicate_summary(records, prop, ylabel, datatype, fig_dir, *, group_col, ro
            f"(≤{max_cells}/sample); n = samples")
     if res:
         sub += "\n" + _STATS_CAPTION.format(ref=value_label(group_col, ref, roles))
-    ax.set_title(f"{datatype} {prop} — replicates by {group_col}\n{sub}", fontsize=9)
-    _save(fig, f"{datatype}_{prop}_repsummary_by_{group_col}.png", fig_dir)
+    ax.set_title(f"{datatype} {prop} — replicates by {col_label(group_col)}{note_txt}\n{sub}", fontsize=9)
+    _save(fig, f"{datatype}_{prop}_repsummary_by_{name or group_col}.png", fig_dir)
 
 
 def fold_change(records, prop, ylabel, datatype, fig_dir, *, group_col, reference, roles=None,
-                strata="auto", colors=None, n_boot=500, seed=0) -> None:
+                strata="auto", colors=None, n_boot=500, seed=0,
+                name=None, note=None) -> None:
     """Forest plot of the % change in median vs the `reference` value of `group_col` (within each
     stratum), with 95% hierarchical-bootstrap CIs; Cliff's δ and the BH-adjusted p at the right.
     Also writes the stats table to <fig_dir>/stats/{datatype}_{prop}_stats_by_{group_col}.csv.
-    File: {datatype}_{prop}_foldchange_by_{group_col}.png"""
+    File: {datatype}_{prop}_foldchange_by_{group_col}.png `name`: replaces group_col in the
+    file names; `note`: extra title text (what a scoped comparison holds fixed)."""
+    note_txt = f" — {note}" if note else ""
     res = compare_to_reference(records, prop, group_col, reference, roles=roles, strata=strata,
                                n_boot=n_boot, seed=seed)
     rows = [r for r in res["rows"] if not r["is_ref"]]
     if not rows:
         return
-    stats_table(res).to_csv(_stats_path(fig_dir, datatype, prop, group_col), index=False)
+    stats_table(res).to_csv(_stats_path(fig_dir, datatype, prop, name or group_col), index=False)
     roles = roles or infer_roles(records)
     colors = colors or color_map_for(records, group_col, roles)
     scols, ref = res["strata_cols"], res["reference"]
@@ -2840,20 +3220,23 @@ def fold_change(records, prop, ylabel, datatype, fig_dir, *, group_col, referenc
                 transform=trans, ha="left", va="center", fontsize=FS_N, clip_on=False)
     ax.set_xlabel(f"% change in median vs {value_label(group_col, ref, roles)} — {ylabel}")
     note = (f"\nno {ref} sample in: {', '.join(res['skipped'])}" if res["skipped"] else "")
-    ax.set_title(f"{datatype} {prop} — vs {value_label(group_col, ref, roles)}, by {group_col}"
+    ax.set_title(f"{datatype} {prop} — vs {value_label(group_col, ref, roles)}, by {col_label(group_col)}{note_txt}"
                  f"\nmean of per-sample medians, 95% hierarchical bootstrap CI; n = samples; "
                  f"BH-adj. Welch p on per-sample medians{note}", fontsize=9)
-    _save(fig, f"{datatype}_{prop}_foldchange_by_{group_col}.png", fig_dir)
+    _save(fig, f"{datatype}_{prop}_foldchange_by_{name or group_col}.png", fig_dir)
 
 
 def quantile_shift(records, prop, ylabel, datatype, fig_dir, *, group_col, reference, roles=None,
-                   strata="auto", colors=None, n_boot=500, seed=0, ncols=4) -> None:
+                   strata="auto", colors=None, n_boot=500, seed=0, ncols=4,
+                   name=None, note=None) -> None:
     """Shift-function plot: for each group, the difference from the `reference` at every decile
     (10th..90th percentile; each = mean over samples of that sample's decile) with a 95%
     hierarchical-bootstrap band — one panel per stratum. A flat line = the whole distribution
     moved; a sloped line = only the low or high tail changed (e.g. only the large cells grew).
     More than GRID_MAX_ROWS rows of `ncols` panels continue on further pages (shared y range).
-    File: {datatype}_{prop}_qshift_by_{group_col}[_p<k>of<n>].png"""
+    File: {datatype}_{prop}_qshift_by_{group_col}[_p<k>of<n>].png `name`: replaces group_col in the
+    file names; `note`: extra title text (what a scoped comparison holds fixed)."""
+    note_txt = f" — {note}" if note else ""
     res = compare_to_reference(records, prop, group_col, reference, roles=roles, strata=strata,
                                n_boot=n_boot, seed=seed)
     rows = [r for r in res["rows"] if not r["is_ref"]]
@@ -2898,9 +3281,9 @@ def quantile_shift(records, prop, ylabel, datatype, fig_dir, *, group_col, refer
         place_legend(axes[0][nc - 1], handles=handles)
         fsuf, tsuf = _page_tag(pk, len(pages))
         fig.suptitle(f"{datatype} {prop} — decile shift vs {value_label(group_col, ref, roles)}, "
-                     f"by {group_col} (band = 95% hierarchical bootstrap CI){tsuf}", fontsize=11)
+                     f"by {col_label(group_col)}{note_txt} (band = 95% hierarchical bootstrap CI){tsuf}", fontsize=11)
         fig.tight_layout()
-        _save(fig, f"{datatype}_{prop}_qshift_by_{group_col}{fsuf}.png", fig_dir)
+        _save(fig, f"{datatype}_{prop}_qshift_by_{name or group_col}{fsuf}.png", fig_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -3927,36 +4310,33 @@ def _has_replicates(records, group_col, roles) -> bool:
     return any(len(rs) > 1 for _, _, rs in _positions(records, group_col, scols, roles))
 
 
-def build_plan(records, datatype, *, roles=None, props=None, scatter_pairs=None,
-               grid_pairs=None, include_ordered=True, references=None,
-               breakouts=False) -> dict:
-    """Infer a plot plan (list of PlotSpecs) from the column roles. For every boolean / categorical
-    (and, if include_ordered, approved ordered) column: a compare_groups per prop, plus a plot_grouped only
-    with breakouts=True (the per-group detail figures of the breakouts deck, made when the user
-    asks for them).
-    If a time column exists: a timecourse per prop, split by each grouping column. Scatters are
-    added for scatter_pairs. `props` is filtered to those non-empty in at least one record, so a
-    mass-only / volume-only experiment proposes no no-op plots for absent properties.
-    Grid heatmaps are added ONLY for the user-confirmed `grid_pairs` — each an (x_col, y_col) tuple
-    or {"cols": (x, y), "show_repeats": True, ...} (extra keys go to grid_heatmap). Grid-like
-    column pairs found by suggest_grids but not in grid_pairs are listed under
-    'grid_suggestions' for render_plan to offer — never plotted by default. Returns
-    {roles, props, plots:[{fn,prop,kwargs,rationale}], grid_suggestions, cell_counts} — the last
-    being render_cell_counts(records), which render_plan prints.
-    Replicates & statistics: every grouping column whose (stratum, group) positions have >= 2
-    samples somewhere gets a replicate_summary. `references` = {group_col: control value}, the
-    user-CONFIRMED reference per grouping column; each one adds stats to that column's
-    replicate_summary and compare_groups box, plus a fold_change forest and a quantile_shift
-    plot. Unconfirmed guesses (suggest_references) are listed under 'reference_suggestions' for
-    render_plan to offer — never applied by default."""
+# Which deck each figure type goes to. build_plan(main_extra=[...]) moves aux types to the main deck.
+AUX_KINDS = ("ridge", "replicate_summary", "quantile_shift", "timecourse_by", "scatter_by")
+
+
+def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, references=None,
+               scatter_pairs=None, grid_pairs=None, grid_skip=(), heatmap_stats_for=None,
+               main_extra=(), max_samples=MAX_BOX_SAMPLES, breakouts=False) -> dict:
+    """The plot plan. Main deck (<exp>_figures), per property:
+      - every heatmap detect_grids finds (minus `grid_skip` pairs, plus `grid_pairs` the user asked
+        for), averaged + individual; tested against a control only for pairs in `heatmap_stats_for`
+        ({(x, y): {"axis": col, "ref": value} or {"cell": (xv, yv)}});
+      - per chosen comparison, a fold_change forest when its effect column has a confirmed
+        reference in `references`;
+      - per chosen comparison, the box plot(s), at most `max_samples` samples each.
+    Aux deck (<exp>_aux), per property and chosen comparison: replicate summaries, decile shifts,
+    ridges, timecourses (with a time column); then the property-vs-property scatters.
+    `comparisons`: the user's picks, a list of column names and (col, col) crosses. None are drawn
+    by default: the candidates are in 'suggested' for render_plan to list.
+    `main_extra`: aux types (AUX_KINDS) the user asked to have in the main deck.
+    breakouts=True adds plot_grouped's per-group figures (their own deck, on request).
+    Each spec: {fn, prop, kwargs, rationale, records, deck}."""
     roles = roles or infer_roles(records)
     present = {k for r in records for k, v in r["props"].items() if len(v) > 0}
-    props = [p for p in (props if props is not None else present) if p in present]
+    props = [p for p in (props if props is not None else [p for p, _ in IFXM_PROPS + COULTER_PROPS])
+             if p in present]
     time_col = _find_time_col(records, roles)
-
-    group_cols = [c for c, i in roles.items()
-                  if i["role"] in ("boolean", "categorical")
-                  or (include_ordered and i["role"] == "ordered")]
+    group_cols = [c for c, i in roles.items() if i["role"] in _GROUP_ROLES]
     refs = {}
     for gc, v in (references or {}).items():
         if gc not in group_cols:
@@ -3964,152 +4344,243 @@ def build_plan(records, datatype, *, roles=None, props=None, scatter_pairs=None,
                   f"(role {roles.get(gc, {}).get('role', 'absent')}) — ignored")
             continue
         refs[gc] = _match_value(records, gc, v)     # raises if the value isn't present
-    reps = {gc: _has_replicates(records, gc, roles) for gc in group_cols}
+    picks = [(c,) if isinstance(c, str) else tuple(c) for c in (comparisons or [])]
+    for p in [p for p in picks if any(c not in group_cols for c in p)]:
+        print(f"  WARNING: build_plan: comparison {' × '.join(p)} skipped — not all grouping columns "
+              f"of the {datatype} data ({group_cols})")
+        picks.remove(p)
+    design = design_columns(records, roles, references=refs, prefer={c for p in picks for c in p})
+    scopes = []
+    for p in picks:
+        s = scope_comparison(records, p, roles, design=design)
+        if s["n"]:
+            scopes.append(s)
+        else:
+            print(f"  build_plan: nothing to compare for {' × '.join(p)} — skipped")
+
+    grids, skipped = detect_grids(records, roles, references=refs)
+    drop = {frozenset(p) for p in grid_skip}
+    grids = [g for g in grids if frozenset(g["cols"]) not in drop]
+    extra_kw = {}
+    for gp in (grid_pairs or []):
+        kw = dict(gp) if isinstance(gp, dict) else {"cols": tuple(gp)}
+        cols = tuple(kw.pop("cols"))
+        extra_kw[frozenset(cols)] = kw
+        if frozenset(cols) not in {frozenset(g["cols"]) for g in grids}:
+            s = scope_comparison(records, cols, roles, design=design, keep_control=False)
+            grids.append(dict(s, shape=tuple(len(_levels(s["records"], c)) for c in cols),
+                              filled=len(s["groups"]), repeats={}))
+    h_stats = {frozenset(k): v for k, v in (heatmap_stats_for or {}).items()}
+    unknown = set(h_stats) - {frozenset(g["cols"]) for g in grids}
+    if unknown:
+        print(f"  build_plan: heatmap statistics asked for {[' × '.join(u) for u in unknown]}, "
+              f"which has no heatmap — ignored")
 
     plots = []
+
+    def add(fn, prop, kwargs, why, recs, kind=None):
+        aux = (kind or fn) in AUX_KINDS and (kind or fn) not in main_extra
+        plots.append({"fn": fn, "prop": prop, "kwargs": kwargs, "rationale": why, "records": recs,
+                      "deck": "breakouts" if fn == "plot_grouped" else "aux" if aux else "main"})
     for prop in props:
-        for gc in group_cols:
-            ref = refs.get(gc)
-            if breakouts:
-                plots.append({"fn": "plot_grouped", "prop": prop, "kwargs": {"group_col": gc},
-                              "rationale": f"per-{gc} detail"})
-            cg = {"group_col": gc, **({"stats_ref": ref} if ref is not None else {})}
-            plots.append({"fn": "compare_groups", "prop": prop, "kwargs": cg,
-                          "rationale": f"compare across {gc}"
-                                       + (f" (stats vs {ref})" if ref is not None else "")})
-            if reps[gc] or ref is not None:
-                plots.append({"fn": "replicate_summary", "prop": prop,
-                              "kwargs": {"group_col": gc, "reference": ref},
-                              "rationale": f"per-sample medians by {gc}"
-                                           + (f", stats vs {ref}" if ref is not None else "")})
-            if ref is not None:
-                plots.append({"fn": "fold_change", "prop": prop,
-                              "kwargs": {"group_col": gc, "reference": ref},
-                              "rationale": f"% change vs {ref} (forest, 95% CI)"})
-                plots.append({"fn": "quantile_shift", "prop": prop,
-                              "kwargs": {"group_col": gc, "reference": ref},
-                              "rationale": f"decile shift vs {ref}"})
+        for g in grids:
+            st = h_stats.get(frozenset(g["cols"]))
+            if st and "cell" in st and g["cols"] not in heatmap_stats_for:   # given as (y, x)
+                st = {"cell": tuple(st["cell"])[::-1]}
+            add("grid_heatmap", prop, {"cols": g["cols"], "stats": st, "note": scope_note(g, roles),
+                                       **extra_kw.get(frozenset(g["cols"]), {})},
+                f"{' × '.join(g['cols'])}, averaged + individual samples"
+                + (" (stats)" if st else ""), g["records"])
+        tests = []
+        for s in scopes:
+            outer, effect = _axes_of(s)
+            if effect in refs and refs[effect] in _levels(s["records"], effect):
+                kw = {"group_col": effect, "reference": refs[effect], "note": scope_note(s, roles),
+                      "strata": (outer,) if outer else (), "name": _file_tag(s["cols"])}
+                recs, why = s["records"], (f"{effect}: % change vs {refs[effect]}"
+                                           + (f" within each {outer}" if outer else ""))
+                at_ref = [r for r in recs if rget(r, effect) == refs[effect]]
+                if outer and len(_levels(at_ref, outer)) == 1 and not _levels(at_ref, outer) & _levels(
+                        [r for r in recs if rget(r, effect) != refs[effect]], outer):
+                    # the control has its own level of the other column (dmso only at dose 0): no
+                    # control within each level, so every condition is compared with that one
+                    joined = " × ".join(col_label(c) for c in s["cols"])
+                    recs = [dict(r, meta={**r["meta"], joined: " | ".join(
+                        value_label(c, rget(r, c), roles) for c in s["cols"])}) for r in recs]
+                    ref = rget(recs[next(i for i, r in enumerate(s["records"]) if r is at_ref[0])],
+                               joined)
+                    kw.update(group_col=joined, reference=ref, strata=())
+                    why = f"{joined}: % change vs {ref}"
+                tests.append((recs, kw))
+                add("fold_change", prop, kw, why, recs)
+        for kind in ("box", "ridge"):
+            for s in scopes:
+                add("comparison_plot", prop, {"scope": s, "kind": kind, "max_samples": max_samples},
+                    f"{kind}: {' × '.join(s['cols'])} ({s['n']} of {s['total']} samples)",
+                    s["records"], kind)
+        for recs, kw in tests:
+            add("replicate_summary", prop, kw, "per-sample medians + stats", recs)
+            add("quantile_shift", prop, kw, "decile shift", recs)
         if time_col:
-            plots.append({"fn": "timecourse_by", "prop": prop,
-                          "kwargs": {"time_col": time_col, "series_col": None},
-                          "rationale": f"timecourse over {time_col}"})
-            for gc in group_cols:
-                plots.append({"fn": "timecourse_by", "prop": prop,
-                              "kwargs": {"time_col": time_col, "series_col": gc},
-                              "rationale": f"timecourse over {time_col}, split by {gc}"})
+            for s in scopes or [None]:
+                recs, col = (s["records"], "-x-".join(s["cols"])) if s else (records, None)
+                if s and len(s["cols"]) > 1:
+                    recs = [dict(r, meta={**r["meta"], col: " | ".join(
+                        str(rget(r, c)) for c in s["cols"])}) for r in recs]
+                add("timecourse_by", prop, {"time_col": time_col, "series_col": col},
+                    f"timecourse over {time_col}" + (f" by {col}" if col else ""), recs)
+        if breakouts:
+            for gc in design["use"]:
+                add("plot_grouped", prop, {"group_col": gc}, f"per-{gc} detail", records)
     for (px, py, xl, yl) in (scatter_pairs or []):
         if px not in present or py not in present:
             continue  # e.g. a mass-only experiment has no density/volume to scatter against
-        gc = group_cols[0] if group_cols else None
-        plots.append({"fn": "scatter_by", "prop": f"{py}_vs_{px}",
-                      "kwargs": {"prop_x": px, "prop_y": py, "xlabel": xl, "ylabel": yl,
-                                 "group_col": gc},
-                      "rationale": "per-cell scatter" + (f" per {gc}" if gc else "")})
-    confirmed = set()
-    for gp in (grid_pairs or []):
-        kw = dict(gp) if isinstance(gp, dict) else {"cols": tuple(gp)}
-        kw["cols"] = tuple(kw["cols"])
-        confirmed.add(frozenset(kw["cols"]))
-        for prop in props:
-            plots.append({"fn": "grid_heatmap", "prop": prop, "kwargs": kw,
-                          "rationale": f"grid heatmap {kw['cols'][0]} × {kw['cols'][1]}"})
-    suggestions = [s for s in suggest_grids(records, roles)
-                   if frozenset(s["cols"]) not in confirmed]
-    ref_sugg = {gc: v for gc, v in suggest_references(records, roles, group_cols).items()
-                if gc not in refs}
-    return {"roles": roles, "props": props, "plots": plots, "grid_suggestions": suggestions,
-            "references": refs, "reference_suggestions": ref_sugg,
-            "strata": {gc: strata_cols(records, gc, roles) for gc in group_cols},
-            "cell_counts": render_cell_counts(records)}
+        gc = scopes[0]["cols"][0] if scopes else next(iter(design["use"]), None)
+        add("scatter_by", f"{py}_vs_{px}", {"prop_x": px, "prop_y": py, "xlabel": xl, "ylabel": yl,
+                                            "color_col": gc},
+            "per-cell scatter, a panel per sample" + (f", colored by {gc}" if gc else ""), None)
+    times = []
+    if time_col:
+        counts = [sum(rget(r, time_col) == v for r in records) for v in _levels(records, time_col)]
+        if 1 < len(counts) <= 8 and min(counts) > 1:
+            times = [time_col, sorted(_levels(records, time_col), key=str)]
+    return {"roles": roles, "props": props, "plots": plots, "design": design, "scopes": scopes,
+            "grids": grids, "grids_skipped": skipped, "references": refs,
+            "suggested": suggest_comparisons(records, roles, references=refs,
+                                             max_samples=max_samples),
+            "blanks": suggest_blanks(records, roles), "pooled_times": times,
+            "max_samples": max_samples, "cell_counts": render_cell_counts(records)}
+
+
+def _scope_line(s, roles) -> str:
+    note = scope_note(s, roles)
+    return (f"{' × '.join(s['cols'])}: {s['n']} of {s['total']} samples, {len(s['groups'])} "
+            f"conditions" + (f" ({note})" if note else ""))
 
 
 def render_plan(plan) -> str:
-    """Human-readable summary of inferred roles + proposed plots, with any confirm-me flags —
-    the text to show the user for approval before generating/executing the driver."""
-    roles = plan["roles"]
+    """Human-readable plan: inferred roles, blanks, which columns count as conditions, the
+    candidate comparisons (for the user to pick from), references, heatmaps and the figures per
+    deck — the text to show the user before generating anything."""
+    roles, design = plan["roles"], plan["design"]
     lines = ["Inferred metadata roles:"]
+    n_struct = sum(i["role"] == "structural" for i in roles.values())
+    if n_struct:
+        lines.append(f"  ({n_struct} pipeline columns ignored)")
     for col, i in roles.items():
+        if i["role"] == "structural":
+            continue
         flag = "  [CONFIRM]" if i["confirm"] else ""
         unit = f" [{i['unit']}]" if i.get("unit") else ""
         lines.append(f"  - {col}: {i['role']}{unit} — {i['reason']}{flag}")
-    confirms = [c for c, i in roles.items() if i["confirm"]]
-    if confirms:
-        lines.append("")
-        lines.append("Needs your confirmation: " + ", ".join(confirms)
-                     + "  (pass overrides={col: 'ordered'|'categorical'|...} to pin)")
-    lines.append("")
-    lines.append(f"Proposed plots ({len(plan['plots'])}):")
-    for p in plan["plots"]:
-        lines.append(f"  - {p['fn']}({p['prop']}) — {p['rationale']}")
-    sugg = plan.get("grid_suggestions") or []
-    if sugg:
-        lines.append("")
-        lines.append("Suggested grid heatmaps — NOT included; ask the user, add to GRID_PAIRS "
-                     "only if confirmed:")
-        for s in sugg:
-            (x, y), (nx, ny) = s["cols"], s["shape"]
-            rep = ""
-            if s["repeats"]:
-                rep = "; repeated: " + ", ".join(
-                    f"{_grid_tick(x, a, roles)} | {_grid_tick(y, b, roles)} ×{n}"
-                    for (a, b), n in s["repeats"].items())
-            lines.append(f"  - {x} × {y}: {nx}×{ny} grid, {s['filled']}/{nx * ny} combos "
-                         f"filled{rep}")
-    refs, rsugg = plan.get("references") or {}, plan.get("reference_suggestions") or {}
-    if refs or rsugg:
-        lines.append("")
-        lines.append("Statistics reference (control) per grouping column — stats only for "
-                     "confirmed ones (REFERENCES):")
-        strata = plan.get("strata") or {}
-        for gc in list(refs) + [c for c in rsugg if c not in refs]:
-            st = strata.get(gc)
-            st_txt = f"; compared within {' × '.join(st)}" if st else ""
-            if gc in refs:
-                lines.append(f"  - {gc}: reference = {refs[gc]!r} (stats ON{st_txt})")
-            elif rsugg[gc] is not None:
-                lines.append(f"  - {gc}: suggested reference = {rsugg[gc]!r} — NOT applied; "
-                             f"confirm into REFERENCES{st_txt}")
-            else:
-                lines.append(f"  - {gc}: no obvious control — ask the user which value (if any) "
-                             f"is the reference{st_txt}")
-    if plan.get("cell_counts"):
-        lines.append("")
-        lines.append(plan["cell_counts"])
+    if plan["blanks"]:
+        lines += ["", "Blank cells — ask: a control level, or not applicable? (BLANKS)"]
+        for c, b in plan["blanks"].items():
+            guess = (f"looks like a control level → {{{c!r}: {b['suggest']!r}}}" if b["suggest"]
+                     else "looks not applicable")
+            lines.append(f"  - {c}: {b['n']} of {b['total']} samples blank; {guess} ({b['why']})")
+    if design["dropped"]:
+        lines += ["", "Columns not used for comparisons:"]
+        lines += [f"  - {c}: {why}" for c, why in design["dropped"].items()]
+    if plan["pooled_times"]:
+        c, vals = plan["pooled_times"]
+        lines += ["", f"NOTE: {c} has repeated time points ({', '.join(map(str, vals))}). Plots and "
+                      f"statistics POOL them; to split by time set ROLE_OVERRIDES[{c!r}] = 'ordered'."]
+    lines += ["", f"Candidate box-plot comparisons — the user picks (COMPARISONS); at most "
+                  f"{plan['max_samples']} samples per plot:"]
+    for name, title in (("single", "one column"), ("cross", "cross products")):
+        for s in plan["suggested"][name]:
+            how = ("one box per condition" if s["collapse"]
+                   else f"{s['plots']} plot{'s' * (s['plots'] > 1)}")
+            picked = "  [PICKED]" if any(set(s["cols"]) == set(p["cols"]) for p in plan["scopes"]) else ""
+            lines.append(f"  - [{title}] {_scope_line(s, roles)}; {how}{picked}")
+    lines += ["", "Heatmaps (always included unless in GRID_SKIP; ask about statistics + control):"]
+    for g in plan["grids"]:
+        (nx, ny) = g["shape"]
+        n1 = sum(n < 2 for n in g["groups"].values())
+        lines.append(f"  - {_scope_line(g, roles)}; {nx}×{ny}, {g['filled']}/{nx * ny} blocks filled, "
+                     f"{n1} with a single sample (can't be tested)")
+    if not plan["grids"]:
+        lines.append("  - none detected")
+    lines += [f"  - not {' × '.join(c)}: {why}" for c, why in plan["grids_skipped"]]
+    lines += ["", "Statistics reference (control) per column — stats only for confirmed ones (REFERENCES):"]
+    for c in dict.fromkeys([*plan["references"], *design["use"]]):
+        if c in plan["references"]:
+            lines.append(f"  - {c}: reference = {plan['references'][c]!r} (stats ON)")
+        elif c in design["refs"]:
+            lines.append(f"  - {c}: suggested reference = {design['refs'][c]!r} — used to hold this "
+                         f"column fixed, NOT for stats until confirmed")
+        else:
+            lines.append(f"  - {c}: no obvious control — ask the user")
+    for deck in ("main", "aux", "breakouts"):
+        specs = [p for p in plan["plots"] if p["deck"] == deck]
+        if specs:
+            lines += ["", f"Figures for the {deck} deck ({len(specs)} specs):"]
+            lines += [f"  - {p['fn']}({p['prop']}) — {p['rationale']}" for p in specs]
+    lines += ["", plan["cell_counts"]]
     return "\n".join(lines)
 
 
 _COMBINATORS = None
+# Names written by _save while a collect_figures block is open
+_SAVED = None
+SECTIONS = ("Density", "Volume", "Mass", "Property vs property", "Other")
+_PROP_SECTION = {"density": "Density", "vol": "Volume", "volume": "Volume", "mass": "Mass"}
 
 
-def autoplot(records, plan, datatype, fig_dir, prop_labels=None, paired_records=None) -> None:
-    """Execute a plan's PlotSpecs. Distribution/timecourse plots run on `records`; scatter_by specs
-    run on `paired_records` (row-aligned, from load_ifxm_paired) — pass it whenever the plan has
-    scatter pairs, or those specs are skipped. `prop_labels`: {prop: axis_label} for y-axis labels.
-    Raises before plotting if the two record sets hold different cells (check_same_cells)."""
+class collect_figures:
+    """`with tk.collect_figures(figures, prop="density", deck="main"): ...` adds every figure saved
+    in the block to `figures`, the list the decks are built from (save_decks). Use it for
+    hand-rolled figures; autoplot does it for the plan's. deck: 'main', 'aux' or 'breakouts'."""
+
+    def __init__(self, figures, prop=None, deck="main"):
+        self.figures, self.deck = figures, deck
+        self.section = "Property vs property" if "_vs_" in str(prop) else \
+            _PROP_SECTION.get(prop, "Other")
+
+    def __enter__(self):
+        global _SAVED
+        self.outer, _SAVED = _SAVED, []
+        return self.figures
+
+    def __exit__(self, *exc):
+        global _SAVED
+        self.figures += [{"path": p, "section": self.section, "deck": self.deck} for p in _SAVED]
+        _SAVED = self.outer
+        return False
+
+
+def autoplot(records, plan, datatype, fig_dir, prop_labels=None, paired_records=None) -> list:
+    """Execute a plan's PlotSpecs. Distribution plots run on each spec's own (scoped) records;
+    scatter_by specs run on `paired_records` (row-aligned, from load_ifxm_paired) — pass it whenever
+    the plan has scatter pairs, or those specs are skipped. `prop_labels`: {prop: axis_label}.
+    Returns the figures made, [{path, section, deck}], for save_decks. Raises before plotting if
+    the two record sets hold different cells (check_same_cells)."""
     global _COMBINATORS
     if _COMBINATORS is None:
-        _COMBINATORS = {"plot_grouped": plot_grouped, "compare_groups": compare_groups,
+        _COMBINATORS = {"plot_grouped": plot_grouped, "comparison_plot": comparison_plot,
                         "timecourse_by": timecourse_by, "scatter_by": scatter_by,
-                        "facet": facet, "grid_heatmap": grid_heatmap,
-                        "replicate_summary": replicate_summary, "fold_change": fold_change,
-                        "quantile_shift": quantile_shift}
+                        "grid_heatmap": grid_heatmap, "replicate_summary": replicate_summary,
+                        "fold_change": fold_change, "quantile_shift": quantile_shift}
     check_same_cells(records, paired_records, "autoplot")
     labels = prop_labels or {}
     roles = plan["roles"]
     warned = False
+    figures = []
     for spec in plan["plots"]:
-        fn = _COMBINATORS[spec["fn"]]
-        prop = spec["prop"]
+        fn, prop = _COMBINATORS[spec["fn"]], spec["prop"]
         kw = dict(spec["kwargs"], roles=roles)
-        if spec["fn"] == "scatter_by":
-            if paired_records is None:
-                if not warned:
-                    print("  (skipping scatter specs — pass paired_records=load_ifxm_paired(...))")
-                    warned = True
-                continue
-            fn(paired_records, datatype=datatype, fig_dir=fig_dir, **kw)
-        else:
-            fn(records, prop, labels.get(prop, prop), datatype, fig_dir, **kw)
+        with collect_figures(figures, prop, spec["deck"]):
+            if spec["fn"] == "scatter_by":
+                if paired_records is None:
+                    if not warned:
+                        print("  (skipping scatter specs — pass paired_records=load_ifxm_paired(...))")
+                        warned = True
+                    continue
+                fn(paired_records, datatype=datatype, fig_dir=fig_dir, **kw)
+            else:
+                fn(spec["records"], prop, labels.get(prop, prop), datatype, fig_dir, **kw)
+    return figures
 
 
 # ---------------------------------------------------------------------------
@@ -4177,7 +4648,7 @@ def is_breakout(png_name) -> bool:
     return bool(_BREAKOUT_RE.search(Path(png_name).name))
 
 
-def _write_deck(pngs, out_path, count_tables=None) -> int:
+def _write_deck(pngs, out_path, count_tables=None, sections=None) -> int:
     from PIL import Image as PILImage
     from pptx import Presentation
     from pptx.util import Inches, Emu
@@ -4200,6 +4671,8 @@ def _write_deck(pngs, out_path, count_tables=None) -> int:
         slide = prs.slides.add_slide(blank_layout)
         slide.shapes.add_picture(str(png), left=left, top=top, width=w, height=h)
 
+    if sections:
+        _add_sections(prs, ([("Cell counts", n_tables)] if n_tables else []) + sections)
     prs.save(str(out_path))
     print(f"  saved {Path(out_path).name} ({n_tables + len(pngs)} slides"
           + (f", {n_tables} cell-count table" if n_tables else "") + ")")
@@ -4253,3 +4726,49 @@ def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="
             _write_deck(breakouts, breakout_out)
         else:
             print(f"  no per-group detail figures — {Path(breakout_out).name} not written")
+
+
+def _add_sections(prs, sections) -> None:
+    """Named slide sections (the collapsible groups in PowerPoint's slide sidebar). `sections`:
+    [(name, n_slides)] covering every slide in order. python-pptx has no API for them, so this
+    writes the p14:sectionLst extension of presentation.xml."""
+    import uuid
+    from lxml import etree
+    p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    root = prs.part._element
+    ext_lst = root.find(f"{{{p}}}extLst")
+    if ext_lst is None:
+        ext_lst = etree.SubElement(root, f"{{{p}}}extLst")
+    ext = etree.SubElement(ext_lst, f"{{{p}}}ext", uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}")
+    lst = etree.SubElement(ext, f"{{{p14}}}sectionLst", nsmap={"p14": p14})
+    ids = iter([s.slide_id for s in prs.slides])
+    for name, n in sections:
+        sec = etree.SubElement(lst, f"{{{p14}}}section", name=name,
+                               id="{" + str(uuid.uuid4()).upper() + "}")
+        slides = etree.SubElement(sec, f"{{{p14}}}sldIdLst")
+        for _ in range(n):
+            etree.SubElement(slides, f"{{{p14}}}sldId", id=str(next(ids)))
+
+
+def save_decks(figures, main_out, aux_out, breakout_out=None) -> None:
+    """The main, aux (and, when requested, breakouts) decks from the figures THIS run made
+    (autoplot's return value + collect_figures), one image per slide. PNGs left in the fig dir by
+    earlier runs never get in. Slides are grouped into PowerPoint sections in the order of
+    SECTIONS (density, volume, mass, property vs property, other), in plotting order within each."""
+    for deck, out in (("main", main_out), ("aux", aux_out), ("breakouts", breakout_out)):
+        figs = [f for f in figures if f["deck"] == deck]
+        if out is None:
+            continue
+        if not figs:
+            print(f"  no {deck} figures — {Path(out).name} not written")
+            continue
+        if not re.match(r"\d{4}-?\d{2}-?\d{2}", Path(out).name):
+            print(f"  WARNING: {Path(out).name} has no date prefix — set EXP_NAME to the full "
+                  f"analysis dir name (e.g. '2026-09-22_<exp>')")
+        by_sec = [(s, list(dict.fromkeys(f["path"] for f in figs if f["section"] == s)))
+                  for s in SECTIONS]
+        by_sec = [(s, ps) for s, ps in by_sec if ps]
+        _write_deck([p for _, ps in by_sec for p in ps], out,
+                    sections=[(s, len(ps)) for s, ps in by_sec])
+        print("    sections: " + ", ".join(f"{s} ({len(ps)})" for s, ps in by_sec))

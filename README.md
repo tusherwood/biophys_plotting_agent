@@ -8,11 +8,11 @@ The plugin ships a skill, **`plot-experiment`**, that:
 
 1. inspects a compiled/annotated experiment's schema (conditions, drug treatments, time points),
 2. generates a short, self-contained plotting driver on top of a bundled toolkit, and
-3. runs it to produce the standard figure grid — ridge histograms, box+jitter plots, timecourse
-   scatters, and per-cell property-vs-property scatters (e.g. volume vs mass / density), plus
-   replicate-aware statistics against a control you confirm (per-sample medians, % change with
-   bootstrap CIs, decile shifts, effect sizes and p-values) — as a PowerPoint deck, with separate
-   decks for per-cell properties over run time and for QC
+3. asks which comparisons you want, then runs it to produce a compact main deck (heatmaps, % change
+   vs a control you confirm, and box plots of only the samples relevant to each comparison) and an
+   aux deck (ridges, replicate summaries, decile shifts, timecourses, property-vs-property
+   scatters), both in collapsible density / volume / mass sections, with separate decks for
+   per-cell properties over run time and for QC
    (cells per sample, as tables and bar graphs); every figure is sized to stay legible
    on its slide (dense grids are split into pages). A breakouts deck of per-group ridge and box
    figures is made when you ask for it,

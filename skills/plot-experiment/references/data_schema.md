@@ -212,10 +212,12 @@ Notes:
 - **Gradient/ordered** guesses are always flagged (`confirm=True`); the driver's `ROLE_OVERRIDES`
   (or `infer_roles(overrides={col: "ordered"|"categorical"})`) pins them.
 - **No cardinality cap** — every categorical value is plotted; reorganize on a later pass. Multiple
-  columns are handled independently; use `cross_groups(cols=(a, b))` for a cross-product on request.
-- **Grid search** — two columns varied jointly (e.g. osmolarity × drug dose) are detected by
-  `suggest_grids` and listed by `render_plan` as *suggested* heatmaps; they're only plotted
-  (`grid_heatmap`) once the user confirms and the pair is added to the driver's `GRID_PAIRS`.
+  columns are compared one at a time or crossed, as the user picks (`COMPARISONS`), on only the
+  relevant samples (`scope_comparison`) and at most 20 per box plot (`split_comparison`).
+- **Blank cells** mean either a control level or "not applicable"; the user says which (`BLANKS`).
+- **Time never slices a plot** or a statistic by default; pin the column to `ordered` to do so.
+- **Heatmaps** — every pair of condition columns that passes `detect_grids` (>= 3 × 2, >= 75%
+  filled, no block mixing other conditions) is plotted (`grid_heatmap`): averaged, and per sample.
 - Replicate is parsed from `rep\d+` in `sample_name` and exposed as `meta["rep"]` for ordering/labels.
   A `meta_rep` column (written by compile_experiment.py's auto-detect-from-names) carries the same
   number; `infer_roles` skips both, so neither shows up as a grouping/ordered column to confirm.
@@ -239,10 +241,12 @@ file, a missing gate → unbounded (no cutoff); a missing grouping column just m
 
 `<exp>` (`EXP_NAME`) is the full analysis dir name **including its date prefix**
 (e.g. `2026-09-22_fl5_wnki_conc-curves`), so decks are `2026-09-22_fl5_wnki_conc-curves_figures.pptx`.
-Figures go to `<exp>_fig/`; the deck to `<exp>_figures.pptx`. Only on request
+Figures go to `<exp>_fig/`; the decks to `<exp>_figures.pptx` (heatmaps, % change forests, picked
+box plots) and `<exp>_aux.pptx` (ridges, replicate summaries, decile shifts, timecourses, scatters),
+each in Density / Volume / Mass sections. Only on request
 (`build_plan(breakouts=True)`), `plot_grouped`'s per-group
 detail figures (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`), which go to
-`<exp>_breakouts.pptx` (`save_pptx(..., breakout_out=)`; per-group scatters stay in the main deck).
+`<exp>_breakouts.pptx`.
 Multi-panel grids (`scatter_by`, `facet`, `quantile_shift`) with more than 2 rows of panels are
 split into pages with a `_p<k>of<n>` suffix. The default second deck (iFXM paired
 samples only) puts the `props_vs_time` figures in `<exp>_vs_time_fig/` and the deck in
@@ -250,12 +254,14 @@ samples only) puts the `props_vs_time` figures in `<exp>_vs_time_fig/` and the d
 
 ```
 {datatype}_{prop}_{kind}_{col}={slug(value)}.png   # per-group detail, on request (kind ∈ ridge|box)
-{datatype}_{prop}_{kind}_by_{col}.png              # cross-group comparison (ridge & box)
+{datatype}_{prop}_{kind}_by_{col}[_p<k>of<n>].png  # comparison_plot, one column (box: main, ridge: aux)
 {datatype}_{prop}_timecourse[_{series_col}].png    # timecourse (unit-aware, ordered)
 {datatype}_{prop}_facet_{col}.png                  # compact one-figure grid
 {datatype}_{propY}_vs_{propX}[_{col}={slug(value)}].png   # per-cell scatter + marginals
-{datatype}_{prop}_{kind}_by_{colA}-x-{colB}.png    # cross_groups (crossing on request)
-{datatype}_{prop}_heatmap_{colX}-x-{colY}.png      # grid_heatmap (grid search, user-confirmed)
+{datatype}_{prop}_{kind}_by_{colA}-x-{colB}.png    # comparison_plot, cross product
+{datatype}_{prop}_heatmap_{colX}-x-{colY}.png      # grid_heatmap, averaged (+ stats marks)
+{datatype}_{prop}_heatmap_{colX}-x-{colY}_samples.png  # the same grid, one tile per sample
+stats/{datatype}_{prop}_heatmap_{colX}-x-{colY}.csv    # its tests vs the control (HEATMAP_STATS)
 {datatype}_{prop1-prop2-...}_vs_time_{slug(sample)}.png  # props_vs_time (per sample, default; in <exp>_vs_time_fig/)
 {datatype}_time_slopes.png / .csv                  # time_slopes_summary: slope ± 95% CI forest plot (first slide of that deck; same dir) / the numbers
 {datatype}_time_slopes_box.png                     # time_slopes_summary: slope boxplots (second slide of that deck; same dir)

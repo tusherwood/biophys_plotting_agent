@@ -25,7 +25,7 @@ Bundled files (reference via `${CLAUDE_PLUGIN_ROOT}/skills/plot-experiment/`):
   combinators (`plot_grouped`/`compare_groups`/`timecourse_by`/`scatter_by`/`facet`/`cross_groups`/
   `grid_heatmap`/`props_vs_time`), replicate-aware statistics (`replicate_summary`/`fold_change`/
   `quantile_shift`), per-cell splits (`attach_cell_annotations`/`split_by_cell_col`)
-  → `build_plan`/`render_plan`/`autoplot` → pptx (plus default second `props_vs_time` and third
+  → `build_plan`/`render_plan`/`autoplot`/`save_decks` → main + aux pptx (plus default second `props_vs_time` and third
   `qc_report` decks), and D2O-paired population dry properties (`main_deck_records`/
   `pair_groups`/`dry_properties`/`dry_report` → a fourth `<exp>_dry.pptx` deck).
 - `reference_driver.py` — the driver template you adapt.
@@ -42,7 +42,7 @@ Bundled files (reference via `${CLAUDE_PLUGIN_ROOT}/skills/plot-experiment/`):
 If the user asks to analyze a new dataset "like" a past one and points at a past analysis dir (or
 its dataset dir), find its `*_analysis_notes.md` (next to the `*_figures.pptx`) and read it, plus
 the driver it names. Use it as the starting point for steps 1–3: same properties, grouping axes,
-`ROLE_OVERRIDES`, `GRID_PAIRS`, scatter pairs, outlier rejection and customizations — mapped onto
+`ROLE_OVERRIDES`, `BLANKS`, `COMPARISONS`, `REFERENCES`, `HEATMAP_STATS`, scatter pairs, outlier rejection and customizations — mapped onto
 the new dataset's columns. Still run steps 1–2 on the new data: inspect its metadata, and in the
 plan you present call out every difference from the past analysis (renamed/missing/new columns,
 different levels, a grid that's no longer crossed) and what you propose for each. Anything the
@@ -73,8 +73,8 @@ exist** and classifies each into a **role** via `tk.infer_roles(records)`:
 
 | role | meaning | drives |
 |------|---------|--------|
-| `boolean` | yes/no, true/false, 0/1 (e.g. `is_activated`) | per-value plots **and** a cross-value comparison |
-| `categorical` | low-ish-cardinality strings (e.g. `media`) | per-value plots + comparison + facet |
+| `boolean` | yes/no, true/false, 0/1 (e.g. `is_activated`) | comparisons, crosses, heatmap axes |
+| `categorical` | low-ish-cardinality strings (e.g. `media`) | comparisons, crosses, heatmap axes |
 | `time` | name like `time_h`/`time_min`/`t_hours`; unit parsed → hours | **sequential ordering** + timecourse x-axis |
 | `ordered` | numeric gradient (e.g. `dose_uM`, `passage`) — **flagged `[CONFIRM]`** | ordered grouping/comparison (after you confirm) |
 | `continuous` | high-cardinality numeric | color/scatter axis only |
@@ -95,43 +95,62 @@ props=[...])))` (and the same for `coulter`). With the default joint trim, a
 paired sample's per-property columns are all equal. Point out any sample where
 gating or rejection removes an unusually large fraction. The same table goes in the notes (step 6)
 and on the first slide(s) of the QC deck (`save_pptx(..., count_tables=...)`, already in the
-template), not in the main deck. The main deck opens with any grid heatmaps, ahead of every other
-figure.
+template), not in the main deck.
 
-**Grid-search heatmaps — suggest, never assume.** If two annotation columns were varied *together*
-across samples (a grid search, e.g. media osmolarity × drug dose), a heatmap of the per-sample mean
-over the two-parameter grid (`tk.grid_heatmap`) is often the clearest summary. `render_plan` lists
-any such pairs it detects (`tk.suggest_grids`: both columns boolean/categorical/ordered, ≥3 levels
-on one axis, genuinely crossed rather than 1:1, ≥75% of combos present) under **"Suggested grid
-heatmaps — NOT included"**. Do not add them on your own:
-- If a suggestion appears **and** you judge it meaningful given the metadata (the columns really
-  are two independently varied parameters, not e.g. a sample ID crossed with a batch), ask the user
-  with `AskUserQuestion` whether to add the heatmap, naming the two columns and the grid shape.
-  Mention any repeated combination (usually a control re-run through the session): by default the
-  grid cell shows the mean of those repeats (marked "mean of n=k"); offer `show_repeats=True` to
-  also show each repeat individually in a side panel on the same color scale (to see drift).
-- Only on a yes, put the pair in the driver's `GRID_PAIRS` (`[(x_col, y_col)]`, or
-  `[{"cols": (x_col, y_col), "show_repeats": True}]`). With no suggestion, or a no, leave it empty.
-- Pairs that the detector misses can still be added if the user asks for a grid heatmap.
+**Which plots — ask every run (hard requirement).** The plan needs no driver yet: load the records,
+apply the recommended `reject_outliers`, then `tk.fill_blanks` (once blanks are settled), and print
+`tk.render_plan(tk.build_plan(records, "ifxm"))`. (Once a driver exists, `--plan` prints the same
+and stops before any figure.) Then ask with `AskUserQuestion`, using the plan's lines. The
+tool takes at most 4 questions of 4 options each, so use two calls when needed (these questions,
+then outlier rejection and the caches); when a list has more than 4 candidates, offer the top 4 and
+print the full list for the user to add from ("Other").
 
-**Statistics reference (control) — ask every run that has a grouping column (hard requirement).**
-Statistics are computed only against a reference value the user confirmed. `render_plan` lists,
-under "Statistics reference (control) per grouping column", a guess per grouping column
-(`tk.suggest_references`: boolean → the falsey value, ordered → the lowest, categorical → a value
-named like a control such as `dmso`/`control`/`vehicle`/`untreated`, else none) and the strata each
-comparison will be made within. In the same `AskUserQuestion` call as outlier rejection, ask which
-reference to use for each grouping column that has one worth testing. Offer the guess as
-"(Recommended)", the other values, and **no stats**. Put the answers in the driver's `REFERENCES`
-(`{col: value}`); leave it `{}` if declined. A past analysis's `REFERENCES` (step 0) is the
-suggested option. What each confirmed reference adds (per prop):
-- stats on that column's `replicate_summary` and, when there is a single stratum, on its
-  `compare_groups` box plot,
-- a `fold_change` forest (% change in median vs the reference, 95% CI),
-- a `quantile_shift` plot (decile-by-decile difference vs the reference, 95% band),
-- the table `<exp>_fig/stats/{datatype}_{prop}_stats_by_{col}.csv`.
+1. **Blank cells** (`BLANKS`), only for columns under "Blank cells". Is a blank a control level
+   (e.g. "no osmolyte") or not applicable? Offer the plan's guess first. A control: `{col: "none"}`.
+   Not applicable: leave the column out; those samples are dropped from comparisons that use it.
+   This decides whether controls appear at all, so settle it first and print the plan again after.
+2. **Box-plot comparisons** (`COMPARISONS`), two `multiSelect` questions: single columns, then cross
+   products. Give each option its sample count and what is held fixed, from the "Candidate" lines.
+   Only what the user picks is drawn. Say when a candidate "pools" a finer column.
+3. **Statistics reference** (`REFERENCES`): which control value to test against for each picked
+   comparison's effect column. Offer the plan's guess, the other values and **no stats**.
+4. **Heatmap statistics** (`HEATMAP_STATS`), for each listed heatmap: none, a control level along one
+   axis (each block vs the control in its own row / column), or one control block for the whole
+   grid. Blocks need >= 2 samples on both sides; say how many can't be tested and recommend none
+   when no block can.
 
-`replicate_summary` (dots = per-sample medians, bar = mean ± SD across samples, faint = cells) is
-planned for every grouping column with ≥ 2 samples at some position, with or without a reference.
+A past analysis's answers (step 0) are the suggested options.
+
+**How samples are chosen (automatic; explain it when presenting the plan).** Plots are sliced by
+metadata condition columns only, **never by time, run order or gaps between runs**, and never
+propose sample sets of your own: if the user wants to split by batch or sample set, that is a
+metadata column they add. Designed time points are pooled and the plan prints a NOTE: tell the user,
+and pin the column to `ordered` in `ROLE_OVERRIDES` if they want time as a condition.
+- Redundant columns are dropped (`tk.design_columns`): constant, same information as another
+  column, vehicle flags that only mean "no drug".
+- `tk.scope_comparison` keeps samples with a value in every compared column, holds the other
+  varying columns at their control (stated in the title), and for a cross keeps only levels that
+  have a counterpart.
+- `tk.split_comparison` keeps a box plot to `MAX_SAMPLES` (20): over that, it splits by a compared
+  column with its control repeated, if that gets every plot under the limit; otherwise it draws one
+  box per condition with each sample's median as a dot. Samples are never dropped to fit.
+
+**Heatmaps — always included.** `tk.detect_grids` adds one for each pair of condition columns that is
+at least 3 × 2 on its really crossed levels, >= 75% filled, and clean (samples sharing a block match
+in every other condition column). The plan lists the rejected pairs and why. Each heatmap is two
+figures on one color scale: the **average** per block (mean of its sample means, with n) and
+**every sample separately** (one tile per sample; skipped when no block has two). `GRID_SKIP` drops
+a pair and `GRID_PAIRS` forces one, both only when the user asks. With `HEATMAP_STATS`, significant
+blocks get a bold outline and */**/*** (Welch's t on the per-sample values, BH-adjusted across the
+heatmap); blocks that can't be tested say "not tested" and why, so they never read as
+non-significant.
+
+**What a confirmed reference adds** (per prop and picked comparison; for a cross, the column with
+fewer levels is tested within each level of the other; when the control only exists at its own level
+of the other column, e.g. dmso at dose 0, every condition is compared with that control instead):
+- a `fold_change` forest (% change in median vs the reference, 95% CI) in the main deck,
+- a `replicate_summary` with stats and a `quantile_shift` (decile shift) in the aux deck,
+- the table `<exp>_fig/stats/{datatype}_{prop}_stats_by_{cols}.csv`.
 
 How the stats work (state this in the notes and when describing the figures): the sample is the
 unit of replication, not the cell. Each sample is reduced to its deciles. A group's median is the
@@ -141,8 +160,7 @@ p-value is Welch's t-test on the per-sample medians (on their logs when all are 
 needs ≥ 2 samples on each side, is BH-adjusted across the comparisons of one (prop, column), and
 needs `scipy`, without which p-values are skipped with a warning. The effect size is Cliff's δ on
 the pooled cells. Comparisons are made **within strata**: other annotation columns genuinely
-crossed with the grouping column (`tk.strata_cols`, e.g. time when every drug was sampled at every
-time) are held fixed. A stratum without a reference sample is skipped and named in the output.
+crossed with the grouping column (`tk.strata_cols`, never time) are held fixed. A stratum without a reference sample is skipped and named in the output.
 
 **Per-cell split — ask only when there is a per-cell annotation table.** If
 `experiment_data.xlsx` has a `sickle_annotations` sheet (or the user points to another per-cell
@@ -210,10 +228,8 @@ run pairing groups runs of one biological sample measured in different media (`g
 No extra question otherwise: the dry deck is made whenever there are h2o + d2o groups. Its stats
 use the same confirmed `REFERENCES`.
 
-Behavior to convey: **every** boolean/categorical/approved-ordered column becomes its own grouping
-axis (no cardinality cap — everything is plotted; reorganize on a later pass). Multiple columns are
-handled **independently** by default; cross-products are available on request via `cross_groups`. A
-time column orders samples sequentially and drives timecourses. **Gating is done upstream**:
+Behavior to convey: only the comparisons the user picks are drawn, each on just the relevant
+samples. A time column drives timecourses (aux deck) and never splits other plots. **Gating is done upstream**:
 `compile_experiment.py` writes every block already filtered to the AND of all gates in the
 sample's gate file (`mass_pg`, `baseline_norm`, `bl_slope`, `node_dev_mean`, `volume_fl`), so only
 gated cells reach any plot (ridge, box, timecourse, heatmap, scatter, props-vs-time) and the
@@ -242,20 +258,22 @@ loudly rather than silently falling back.
    imports it only for that); for the cropped transformer cache, `vit_cache_io.py`.
 2. Adapt `reference_driver.py` into that dir: set `EXP_NAME`, `COMPILED_DIR` (iFXM) and/or
    `COULTER_DIR` (Coulter, `None` if absent), `FIG_DIR`, `PPTX_OUT`, and set
-   `ROLE_OVERRIDES` to the choices the user made in step 2 (resolving every `[CONFIRM]`) and
-   `GRID_PAIRS` to any grid heatmaps the user confirmed (else leave it `[]`).
+   `ROLE_OVERRIDES`, `BLANKS`, `COMPARISONS`, `REFERENCES` and `HEATMAP_STATS` to the choices the
+   user made in step 2 (resolving every `[CONFIRM]`). Run it with `--plan` once and check that the
+   sample counts and figures match what the user approved.
    **`EXP_NAME` must be the full analysis dir name including its date prefix** (e.g.
    `2026-09-22_fl5_wnki_conc-curves` → `2026-09-22_fl5_wnki_conc-curves_figures.pptx`) — never a
    shortened, dateless form. The template derives it from the driver's own dir
    (`Path(__file__).resolve().parent.name`); keep that when the driver lives in the dated analysis
    dir, otherwise hardcode the dated name (prefix the experiment date if the dir has none).
    `save_pptx` warns if the deck name has no date prefix — treat that warning as a bug. The
-   template's default path is `infer_roles → build_plan → render_plan(print) → autoplot`; keep it
-   for the standard grid, or drive the **explicit combinators** for full control:
+   template's default path is `infer_roles → build_plan → render_plan(print) → autoplot →
+   save_decks`; keep it. For extra figures the user asks for, call a combinator inside
+   `tk.collect_figures`:
    - `plot_grouped(group_col=…)` — per-group detail (ridge + box), **on request only** (see
      "Breakouts deck" in step 4).
-   - `compare_groups(group_col=…)` — cross-group comparison; default `agg="per_sample"`, both box
-     and ridge.
+   - `compare_groups(group_col=…)` — every sample by one column, unscoped; the standard box plots
+     use `comparison_plot` instead (used by `CELL_SPLIT`).
    - `timecourse_by(time_col=…, series_col=…, spread="cv")` — unit-aware, sequentially ordered;
      the lower panel shows each sample's within-sample spread (`"cv"` SD/mean % by default,
      `"rcv"` IQR/median %, `"sd"`, `"iqr"`, or `None` to drop the panel).
@@ -268,8 +286,9 @@ loudly rather than silently falling back.
      span every panel's points. Keep that rule in any hand-rolled scatter grid (`tk._span_limits`
      + `draw_scatter_marginal(..., xlim=, ylim=)`): no per-panel autoscaling, no clipping.
    - `cross_groups(cols=(a, b))` — cross-product comparison, on request.
-   - `grid_heatmap(cols=(x, y), show_repeats=False)` — grid-search heatmap of per-sample means
-     (`agg="mean"`; repeated cells averaged), **only when the user confirmed it** (see step 2).
+   - `grid_heatmap(cols=(x, y), stats=None)` — averaged + individual-sample heatmaps (step 2).
+   - `comparison_plot(scope=tk.scope_comparison(records, cols))` — the box / ridge plots of one
+     comparison, scoped and split (step 2).
    - `facet(facet_col=…)` — compact one-figure grid.
    - `props_vs_time(paired_records, "ifxm", TIME_FIG_DIR, samples=[…], props=(…), trend=…)` —
      **always made, as a separate default deck** (not in `build_plan`; the template runs it
@@ -289,11 +308,9 @@ loudly rather than silently falling back.
    - `time_slopes_summary(paired_records, "ifxm", TIME_FIG_DIR, props=(…), roles=roles)` —
      **always made: the first two slides of the props-vs-time deck**, showing those fitted slopes
      (raw units per minute). Slide 1 is a forest plot with 95% CIs: stacked mass, volume and density panels on one
-     sample axis, dotted line at 0, filled marker = the CI excludes 0, hollow = it includes 0. The
-     number under a sample is its slide. Samples are grouped by `color_col`, then `marker_col`, in
-     run order inside a subgroup; the title says so. Without a time column the order is the
-     metadata row order and the title says that instead: pass `rows_in_run_order=True` only if you
-     checked that the rows are in run order (e.g. run times in the sample names). Slide 2 is boxplots: one box per property over all samples, every
+     sample axis, dotted line at 0, filled marker = the CI excludes 0, hollow = it includes 0. All
+     panels run from the most positive to the most negative **buoyant mass** slope, ungrouped;
+     color and marker shape show the condition. The number under a sample is its slide. Slide 2 is boxplots: one box per property over all samples, every
      sample's point colored / shaped by condition and numbered (crowded points stay unnumbered),
      dotted line at 0. Call it after
      `props_vs_time` with the same records, `samples=` and `props=`, then
@@ -349,9 +366,9 @@ A conda env spec is bundled at `${CLAUDE_PLUGIN_ROOT}/environment.yaml`
 Run the driver. It writes PNGs to `<exp>_fig/` (see the naming grid in `data_schema.md`:
 `{datatype}_{metric}_{plottype}_{col}={value}.png`, `..._by_{col}.png`,
 `{datatype}_{propY}_vs_{propX}[_{col}={value}].png`, `{datatype}_{prop}_heatmap_{colX}-x-{colY}.png`,
-plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name) holding the all-sample
-figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (only when
-requested; see "Breakouts deck" below), and — for iFXM with paired
+plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name) holding the main
+figures, `<exp>_aux.pptx` the less critical ones, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (only when
+requested; see "Main and aux decks" and "Breakouts deck" below), and — for iFXM with paired
 samples — the per-sample `{datatype}_{props}_vs_time_{sample}.png` figures in `<exp>_vs_time_fig/`
 compiled into `<exp>_props_vs_time.pptx` after the
 `{datatype}_time_slopes.png` and `{datatype}_time_slopes_box.png` summaries, the QC figures in `<exp>_qc_fig/` compiled into
@@ -378,18 +395,22 @@ with `tk._save(fig, name, FIG_DIR)`** — never a bare `ax.legend(loc="best")` +
 `fig.savefig(...)`, since `"best"` does not reliably avoid boxes, fills or scatter clouds. If you
 must use `fig.savefig` directly, call `tk.place_legend(ax)` immediately before it.
 
+**Main and aux decks (automatic).** `tk.save_decks` builds both from the figures this run made, not
+from every PNG in the fig dir, so leftovers from earlier runs never get in. Slides are grouped into
+collapsible PowerPoint sections: **Density, Volume, Mass** (Coulter volume is under Volume), then
+Property vs property and Other.
+- `<exp>_figures.pptx` (main): per section, heatmaps, % change forests, then the picked box plots.
+- `<exp>_aux.pptx`: ridges, replicate summaries, decile shifts, timecourses, and the
+  property-vs-property scatters. **These never go in the main deck unless the user asks**; then add
+  the type to `MAIN_EXTRA` (names in `tk.AUX_KINDS`).
+- Hand-rolled figures must be drawn inside `with tk.collect_figures(figures, prop=..., deck=...):`,
+  or they won't be in any deck.
+
 **Breakouts deck (on request only):** `plot_grouped` makes one ridge and one box figure per value
-of each grouping column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`). Neither these figures
-nor their deck is part of a standard analysis, so **don't make, offer or ask about them**. Make them
-when the user asks, e.g. for "breakouts", a "breakout deck / presentation", or a ridge / box figure
-for each group on its own. Then set `BREAKOUTS = True` in the driver: `build_plan(breakouts=True)`
-adds `plot_grouped`, and `save_pptx(..., breakout_out=BREAKOUT_PPTX_OUT)` puts its figures into
-`<exp>_breakouts.pptx`. With `BREAKOUTS = False`, `save_pptx(..., skip_breakouts=True)` leaves any
-per-group PNGs from an earlier run out of the main deck. "Plot this like <past experiment>" is not
-by itself a request: older analyses made the deck automatically, so a past notes file listing it
-doesn't turn it on. `<exp>_figures.pptx` always keeps every all-sample figure (heatmaps,
-comparisons, crosses, timecourses, statistics) **and the per-group scatters**
-(`scatter_by(..., group_col=...)`).
+of each condition column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`). **Don't make, offer or
+ask about them**. When the user asks for "breakouts" or a figure for each group on its own, set
+`BREAKOUTS = True`: they go to `<exp>_breakouts.pptx`. "Plot this like <past experiment>" is not by
+itself a request, even if a past notes file lists the deck.
 
 **Slide legibility (automatic — every figure must be readable on its slide):** `save_pptx` fits
 each PNG onto a 13.33 × 7.5 in (16:9) slide, so a tall or very wide figure shrinks and its text
