@@ -42,8 +42,12 @@ In code:
 
 ## After completing any change to this plugin
 
-Whenever a change here is finished (code, skill, or doc), update the local install so future
-slash/skill invocations use the current version:
+Whenever a change here is finished (code, skill, or doc), **ask the user** whether to commit it,
+push it and update the local install. Do not commit, push or update the plugin without their
+approval, and treat approval as covering only the change it was asked about. Until the local
+install is updated, slash/skill invocations keep using the old version.
+
+The steps, for whichever of them the user approves:
 
 1. Bump `version` in `.claude-plugin/plugin.json` (semver — patch for fixes, minor for features).
 2. Commit, ending the commit message with `version: X.Y.Z` (matches this repo's existing commit
@@ -52,8 +56,6 @@ slash/skill invocations use the current version:
 4. Run `claude plugin marketplace update biophys-tools` then
    `claude plugin update biophys-plotting@biophys-tools` to refresh the local cache.
 5. Tell the user a restart of Claude Code is needed for the update to take effect.
-
-Do this automatically at the end of a change, without waiting to be asked each time.
 
 ## Commit messages
 
