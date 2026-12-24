@@ -47,8 +47,7 @@ BREAKOUT_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_breakouts.pptx"
 # own fig dir so it doesn't mix into the main deck. iFXM paired samples only.
 TIME_FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_vs_time_fig"
 TIME_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_props_vs_time.pptx"
-# Default third deck: QC — cell-count waterfall, per-sample medians in acquisition order (drift of
-# repeated conditions), and pairing-confidence ridges / scatters. Own fig dir, never the main deck.
+# Default third deck: QC — cells-per-sample tables and bar graphs. Own fig dir, never the main deck.
 QC_FIG_DIR  = OUT_ROOT / f"{EXP_NAME}_qc_fig"
 QC_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_qc.pptx"
 # D2O-paired dry properties (only when experiment_data.xlsx has a 'pairing' sheet with h2o + d2o
@@ -60,9 +59,6 @@ QC_PPTX_OUT = OUT_ROOT / f"{EXP_NAME}_qc.pptx"
 DRY_FIG_DIR   = OUT_ROOT / f"{EXP_NAME}_dry_fig"
 DRY_PPTX_OUT  = OUT_ROOT / f"{EXP_NAME}_dry.pptx"
 FLUID_DENSITY = {}
-# Column giving the acquisition order for the drift plot (e.g. a run index / timestamp), or None
-# to use the metadata row order.
-QC_ORDER_COL = None
 # Default export (iFXM): the plotted cells (gated + post-outlier-rejection) as an xlsx in
 # experiment_data.xlsx's layout — one sheet per sample, mass / volume / density columns only.
 PROCESSED_XLSX = OUT_ROOT / "processed_data" / f"{EXP_NAME}_processed.xlsx"
@@ -147,8 +143,8 @@ def main() -> None:
     #   coulter     = tk.reject_outliers(coulter, method="iqr", props=["volume"])
 
     # --- Run pairing (h2o / d2o / optiprep, from the 'pairing' sheet) ---------------------------
-    # ifxm_runs keeps every run (after rejection): the exports, the QC cell counts and the dry
-    # properties use it. The main / breakout / props-vs-time / QC-drift figures show only h2o and
+    # ifxm_runs keeps every run (after rejection): the exports, the QC deck and the dry
+    # properties use it. The main / breakout / props-vs-time figures show only h2o and
     # untyped runs, so D2O / optiprep buoyant masses never share axes with H2O ones.
     # Without a pairing sheet main_deck_records returns every record unchanged.
     ifxm_runs   = ifxm
@@ -235,12 +231,7 @@ def main() -> None:
     #   tk.place_legend(ax, handles=[...], loc="upper right")   # moves itself if that spot is busy
     #   tk._save(fig, "my_fig.png", FIG_DIR)                    # also re-checks every legend
 
-    # First slide(s): per-sample cell counts before gating / after gating / after outlier rejection,
-    # from the same records the ridges and boxes used. Copy the printed tables into the notes.
-    count_tables = {label: recs for label, recs in (("iFXM", ifxm), ("Coulter", coulter)) if recs}
-    for label, recs in count_tables.items():
-        print(tk.render_cell_counts(recs, title=f"Cells per sample — {label}"))
-    tk.save_pptx(FIG_DIR, PPTX_OUT, count_tables=count_tables, breakout_out=BREAKOUT_PPTX_OUT)
+    tk.save_pptx(FIG_DIR, PPTX_OUT, breakout_out=BREAKOUT_PPTX_OUT)
 
     # --- Default second deck: per-cell mass/vol/density vs run time, one slide per sample ---
     # Every paired sample; trend 'binned_median' (bins=) | 'rolling_mean' | 'rolling_median'
@@ -251,17 +242,15 @@ def main() -> None:
                          prop_labels=IFXM_LABELS, trend="binned_median")
         tk.save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT)
 
-    # --- Default third deck: QC (cell-count waterfall, acquisition-order drift, pairing
-    # confidence). Same records as the main deck (after rejection); pairing confidence needs the
-    # load_ifxm_paired records.
-    if ifxm:
-        tk.qc_report(ifxm, "ifxm", QC_FIG_DIR, paired_records=ifxm_paired,
-                     props=list(IFXM_LABELS), prop_labels=IFXM_LABELS, roles=roles,
-                     order_col=QC_ORDER_COL, count_records=ifxm_runs)
-    if coulter:
-        tk.qc_report(coulter, "coulter", QC_FIG_DIR, props=list(COULTER_LABELS),
-                     prop_labels=COULTER_LABELS, roles=croles, order_col=QC_ORDER_COL)
-    tk.save_pptx(QC_FIG_DIR, QC_PPTX_OUT)
+    # --- Default third deck: QC — cells per sample before gating / after gating / after outlier
+    # rejection, as tables (first slides) then bar graphs. Every run after rejection, D2O / optiprep
+    # included. Copy the printed tables into the notes.
+    count_tables = {label: recs for label, recs in (("iFXM", ifxm_runs), ("Coulter", coulter))
+                    if recs}
+    for label, recs in count_tables.items():
+        print(tk.render_cell_counts(recs, title=f"Cells per sample — {label}"))
+        tk.qc_report(recs, label.lower(), QC_FIG_DIR)
+    tk.save_pptx(QC_FIG_DIR, QC_PPTX_OUT, count_tables=count_tables, pattern=tk.QC_PNG_PATTERN)
 
     # --- D2O-paired dry properties (only with h2o + d2o pair groups) -----------------------------
     # One record per pair group from each run's plotted cells (after rejection): mean buoyant mass

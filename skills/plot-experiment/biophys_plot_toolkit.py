@@ -20,8 +20,9 @@ Three layers, low -> high:
                          compared within strata (crossed columns such as time).
   * attach_cell_annotations / split_by_cell_col
                       -> join a per-cell table (sickle_annotations) and split samples by it.
-  * qc_report (qc_cell_counts / qc_drift / qc_pair_confidence)
-                      -> the separate QC deck.
+  * qc_report (qc_cell_counts)
+                      -> the separate QC deck: cells-per-sample tables (save_pptx count_tables=)
+                         and bar graphs.
   * main_deck_records / pair_groups / dry_properties / dry_report
                       -> runs paired across media (the workbook's 'pairing' sheet): h2o-only main
                          figures, and population dry mass / volume / density / water content per
@@ -270,9 +271,6 @@ _VOL_UNCAL = "volume_au"        # legacy VOLUME block uncalibrated (AU) -> 'vol_
 # then the legacy *_ProcessedVolumes 'vol_volume_fL'.
 _VOL_CALS  = ("volume_fl", "volume_fL")
 _CELL_ID = "cell_id"            # PAIRED block per-cell id -> 'pair_cell_id' (kept for export)
-# PAIRED block pairing-confidence columns, carried row-aligned as record["qc"] for the QC deck
-# (qc_pair_confidence). Optional: a pair_ block without them just has no qc entry.
-_PAIR_QC = ("mass_confidence_score", "volume_confidence", "density_confidence")
 _PAIR_MEDIA = "media_density_g_per_mL"   # PAIRED block: the run's media density (g/mL)
 
 # Run pairing (biophys_helpers run_pairing.py): the workbook's optional 'pairing' sheet groups runs
@@ -544,10 +542,6 @@ def _load_ifxm_records(compiled_dir, sample_col, sheet_col, gate_cols,
                 if _CELL_ID in pair.columns:
                     src["cell_id"] = pair[_CELL_ID].to_numpy()[mask]
                     src["cell_id_column"] = f"pair_{_CELL_ID}"
-                qc = {c: pd.to_numeric(pair[c], errors="coerce").to_numpy(float)[mask]
-                      for c in _PAIR_QC if c in pair.columns}
-                if qc:
-                    src["qc"] = qc   # row-aligned pairing confidences (QC deck)
                 if _PAIR_MEDIA in pair.columns:
                     # the run's media density (one value per run; a fallback fluid density
                     # for pair_groups when the metadata has no category_mean_density)
@@ -736,11 +730,11 @@ def keep_percentile(a, lower=1.0, upper=99.0, *, log=False, ref=None):
 
 
 _ROW_EXTRAS = ("time_h", "cell_id")   # per-cell record arrays kept row-aligned with the props
-_ROW_DICTS = ("qc", "cell_meta")       # per-cell {name: array} dicts, row-aligned with the props
+_ROW_DICTS = ("cell_meta",)            # per-cell {name: array} dicts, row-aligned with the props
 
 
 def _mask_row_dicts(r, keep, length) -> dict:
-    """The record's row-aligned {name: array} dicts (qc confidences, attached per-cell
+    """The record's row-aligned {name: array} dicts (attached per-cell
     annotations) with `keep` applied — so they stay aligned with the props after a trim/split."""
     out = {}
     for k in _ROW_DICTS:
@@ -752,7 +746,7 @@ def _mask_row_dicts(r, keep, length) -> dict:
 
 def _mask_record(r, keep) -> dict:
     """A copy of row-aligned record `r` keeping only the cells where `keep` is True: props,
-    time_h / cell_id and the qc / cell_meta dicts."""
+    time_h / cell_id and the cell_meta dict."""
     length = keep.size
     props = {p: (np.asarray(a, float)[keep] if np.asarray(a).size == length else np.asarray(a))
              for p, a in r["props"].items()}
@@ -773,7 +767,7 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
     joint  : True (default) — for a row-aligned record (an iFXM paired sample, from either loader)
              every selected prop's cutoffs are computed ONCE from the untrimmed cells, the keep-masks
              are AND-combined (a cell outside ANY prop's cutoffs is dropped), and that one mask is
-             applied to EVERY prop (and `time_h` / `cell_id` / the `qc` and `cell_meta` dicts). So a cell rejected on mass is gone from the
+             applied to EVERY prop (and `time_h` / `cell_id` / the `cell_meta` dict). So a cell rejected on mass is gone from the
              volume and density plots too, and load_ifxm / load_ifxm_paired records trimmed with the
              same spec hold identical cells. Single pass: cutoffs are not recomputed after the
              joint trim. Records that aren't row-aligned (unpaired mass-only / volume-only samples,
@@ -842,7 +836,7 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
             # per-cell extras row-aligned with the props get the same mask
             extras = {k: np.asarray(r[k])[keep] for k in _ROW_EXTRAS
                       if k in r and np.asarray(r[k]).size == length}
-            extras.update(_mask_row_dicts(r, keep, length))   # qc / cell_meta
+            extras.update(_mask_row_dicts(r, keep, length))   # cell_meta
             out.append({**r, "props": newprops, **extras})
             continue
         else:
@@ -866,7 +860,7 @@ def reject_outliers(records, method="iqr", *, props=None, joint=True, paired=Fal
 
 
 def check_same_cells(records, paired_records, where="") -> None:
-    """Raise if `paired_records` (load_ifxm_paired, for scatter / props-vs-time / pairing QC) and
+    """Raise if `paired_records` (load_ifxm_paired, for scatter / props-vs-time) and
     `records` (load_ifxm, for every other plot and the exports) hold different cells for any sample
     in both: a different outlier_rejection history, or different mass / vol / density values. That
     happens when a driver trims one set and not the other, and would make the scatters show cells
@@ -2636,7 +2630,7 @@ def has_run_pairing(records) -> bool:
 
 
 def main_deck_records(records, keep=("h2o",)) -> list:
-    """The records for the main / breakout / QC-drift figures: runs whose run type is in `keep`
+    """The records for the main / breakout / props-vs-time figures: runs whose run type is in `keep`
     (default h2o) plus runs with no run type (unpaired, or no 'pairing' sheet at all). D2O and
     optiprep buoyant masses are measured in a denser fluid, so they never share axes with H2O ones;
     those runs feed pair_groups / dry_report instead. Apply the same call to both iFXM record sets."""
@@ -3208,10 +3202,15 @@ def render_cell_counts(records, title="Cells per sample") -> str:
 
 
 # ---------------------------------------------------------------------------
-# QC deck — cell-count waterfall, acquisition-order drift, pairing confidence. Not in build_plan:
+# QC deck — cells-per-sample tables and bar graphs. Not in build_plan:
 # the driver runs qc_report by default into its own fig dir and deck (<exp>_qc_fig/ ->
 # <exp>_qc.pptx), beside the main and props-vs-time decks.
 # ---------------------------------------------------------------------------
+# The figures the QC deck takes from its fig dir (save_pptx pattern=): a dir from an older version
+# can still hold drift / pairing-confidence PNGs, which must not come back into the deck.
+QC_PNG_PATTERN = "*_qc_cell_counts*.png"
+
+
 def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=16) -> None:
     """Waterfall of cells per sample: before gating (grey), after gating (blue), after outlier
     rejection (orange; the smallest per-prop count) — the cell_count_rows numbers as bars, with the
@@ -3266,141 +3265,24 @@ def qc_cell_counts(records, datatype, fig_dir, *, low_frac=0.5, max_rows=16) -> 
         _save(fig, f"{datatype}_qc_cell_counts{f'_{k}' if len(chunks) > 1 else ''}.png", fig_dir)
 
 
-def qc_drift(records, datatype, fig_dir, *, props=None, prop_labels=None, roles=None,
-             order_col=None) -> None:
-    """Per-sample median (± IQR) of each prop in ACQUISITION order — the metadata row order, or
-    `order_col` (e.g. an acquisition timestamp / run index column) — to catch instrument drift
-    across the session. Samples sharing every annotation value (repeated conditions, typically a
-    control re-run through the session) are colored and connected, with their linear drift in % of
-    their mean per step in the legend; one-off samples are grey. One panel per prop.
-    File: {datatype}_qc_drift.png"""
-    roles = roles or infer_roles(records)
-    labels = {**dict(IFXM_PROPS), **dict(COULTER_PROPS), **(prop_labels or {})}
-    present = [p for p in (props or list(dict.fromkeys(k for r in records for k in r["props"])))
-               if any(len(r["props"].get(p, [])) for r in records)]
-    if not records or not present:
-        return
-    recs = list(records)
-    xs = np.arange(len(recs), dtype=float)
-    xlabel = "acquisition order (metadata row order)"
-    if order_col:
-        vals = _to_floats([rget(r, order_col) for r in recs])
-        if vals is not None and len(vals) == len(recs):
-            idx = np.argsort(vals, kind="stable")
-            recs = [recs[i] for i in idx]
-            xs = np.asarray(vals, float)[idx]
-        else:
-            recs = sort_records(recs, [order_col], roles)
-        xlabel = f"acquisition order ({order_col})"
-    set_cols = [c for c, i in roles.items() if i["role"] in _STAT_ROLES]
-    keys = [tuple(rget(r, c) for c in set_cols) for r in recs]
-    sets = {}
-    for i, k in enumerate(keys):
-        sets.setdefault(k, []).append(i)
-    repeated = {k: ix for k, ix in sets.items() if len(ix) > 1}
-    cmap = build_color_map(list(repeated))
-
-    def set_label(k):
-        return " | ".join(value_label(c, v, roles) for c, v in zip(set_cols, k)
-                          if v is not None) or "all samples"
-
-    fig, axes = plt.subplots(len(present), 1, figsize=(max(8, 0.3 * len(recs) + 4),
-                                                       2.0 * len(present) + 0.6),
-                             sharex=True, squeeze=False)
-    for ax, p in zip(axes[:, 0], present):
-        med = np.full(len(recs), np.nan)
-        q1, q3 = med.copy(), med.copy()
-        for i, r in enumerate(recs):
-            a = np.asarray(r["props"].get(p, []), float)
-            if a.size:
-                q1[i], med[i], q3[i] = np.percentile(a, [25, 50, 75])
-        single = [i for i, k in enumerate(keys) if k not in repeated and np.isfinite(med[i])]
-        if single:
-            ax.errorbar(xs[single], med[single], yerr=[med[single] - q1[single],
-                                                       q3[single] - med[single]],
-                        fmt="o", color="#AAAAAA", ms=4, lw=0.8, capsize=2, zorder=2,
-                        label="one-off samples")
-        for k, ix in repeated.items():
-            ix = [i for i in ix if np.isfinite(med[i])]
-            if not ix:
-                continue
-            c = cmap[k]
-            ax.errorbar(xs[ix], med[ix], yerr=[med[ix] - q1[ix], q3[ix] - med[ix]], fmt="o",
-                        color=c, ms=5, lw=0.8, capsize=2, zorder=3)
-            lab = f"{set_label(k)} (n={len(ix)})"
-            if len(ix) >= 2 and np.ptp(xs[ix]) > 0 and np.mean(med[ix]):
-                slope = np.polyfit(xs[ix], med[ix], 1)[0]
-                lab += f"; {slope / np.mean(med[ix]) * 100:+.2f}%/step"
-            ax.plot(xs[ix], med[ix], color=c, lw=1.4, zorder=3, label=lab)
-        ax.set_ylabel(f"median {labels.get(p, p)}", fontsize=8)
-        place_legend(ax, fontsize=FS_N)
-    ax = axes[-1, 0]
-    if not order_col and len(recs) <= 80:
-        ax.set_xticks(xs)
-        ax.set_xticklabels([str(r["sample"]) for r in recs], rotation=90, fontsize=FS_N)
-    ax.set_xlabel(xlabel)
-    note = "" if repeated else " — no repeated conditions, nothing to connect"
-    axes[0, 0].set_title(f"{datatype} per-sample median ± IQR in acquisition order; repeated "
-                         f"conditions connected{note}", fontsize=10)
-    fig.tight_layout()
-    _save(fig, f"{datatype}_qc_drift.png", fig_dir)
+_QC_RETIRED = ("paired_records", "props", "prop_labels", "roles", "order_col")
 
 
-_QC_SCATTERS = (("density_confidence", "density"), ("mass_confidence_score", "mass"),
-                ("volume_confidence", "vol"))
+def qc_report(records, datatype, fig_dir, *, low_frac=0.5, count_records=None, **retired) -> None:
+    """The QC deck's figures for one dataset: the qc_cell_counts bars. Pass the records after
+    reject_outliers, with run pairing every run (d2o / optiprep included). Then
+    save_pptx(fig_dir, <exp>_qc.pptx, count_tables={label: the same records},
+    pattern=QC_PNG_PATTERN), which puts the cells-per-sample tables first.
 
-
-def qc_pair_confidence(paired_records, datatype, fig_dir, *, prop_labels=None) -> None:
-    """Pairing-confidence QC for iFXM paired samples (load_ifxm_paired records, which carry the
-    pair_ block's mass_confidence_score / volume_confidence / density_confidence row-aligned as
-    record['qc']): a ridge of each confidence across samples, and per-sample scatters of each
-    property vs its confidence (do low-confidence pairs drive the density tails?). Cells are the
-    plotted ones (gated, after outlier rejection).
-    Files: {datatype}_qc_{metric}_ridge.png, {datatype}_{prop}_vs_{metric}.png"""
-    recs = [r for r in paired_records if r.get("qc")]
-    if not recs:
-        print(f"  qc_pair_confidence: no pairing-confidence columns in the {datatype} records "
-              f"— skipped")
-        return
-    labels = {**dict(IFXM_PROPS), **(prop_labels or {})}
-    metrics = list(dict.fromkeys(m for r in recs for m in r["qc"]))
-    for m in metrics:
-        arrs, labs = [], []
-        for r in recs:
-            a = np.asarray(r["qc"].get(m, []), float)
-            a = a[np.isfinite(a)]
-            if a.size:
-                arrs.append(a)
-                labs.append(str(r["sample"]))
-        if not arrs:
-            continue
-        fig, ax = plt.subplots(figsize=ridge_figsize(len(arrs), w=8))
-        draw_ridge(ax, arrs, labs, ["#0072B2"] * len(arrs), m)
-        ax.set_title(f"{datatype} pairing QC — {m} per sample (plotted cells)")
-        _save(fig, f"{datatype}_qc_{m}_ridge.png", fig_dir)
-    for qm, p in _QC_SCATTERS:
-        aug = [{**r, "props": {**r["props"], qm: np.asarray(r["qc"][qm], float)}}
-               for r in recs if qm in r["qc"]
-               and np.asarray(r["qc"][qm]).size == np.asarray(r["props"].get(p, [])).size]
-        if aug:
-            scatter_by(aug, qm, p, qm, labels.get(p, p), datatype, fig_dir)
-
-
-def qc_report(records, datatype, fig_dir, *, paired_records=None, props=None, prop_labels=None,
-              roles=None, order_col=None, low_frac=0.5, count_records=None) -> None:
-    """Everything in the QC deck for one dataset: qc_cell_counts + qc_drift on `records` (the
-    records that fed the main deck, after reject_outliers), and qc_pair_confidence on
-    `paired_records` (iFXM load_ifxm_paired records) when given. Then
-    save_pptx(fig_dir, <exp>_qc.pptx). Raises if the two record sets hold different cells
-    (check_same_cells). `count_records`: the records for the cell-count waterfall instead of
-    `records` — with run pairing, every run (d2o / optiprep included) while the drift panels keep
-    to the main-deck runs."""
-    check_same_cells(records, paired_records, "qc_report")
+    For older drivers: `count_records` replaces `records` when given, and the options of the removed
+    drift / pairing-confidence plots (_QC_RETIRED) are ignored with a note."""
+    unknown = sorted(set(retired) - set(_QC_RETIRED))
+    if unknown:
+        raise TypeError(f"qc_report: unexpected argument(s) {', '.join(unknown)}")
+    if retired:
+        print(f"  qc_report: ignoring {', '.join(retired)} (the drift and pairing-confidence "
+              f"plots were removed)")
     qc_cell_counts(count_records or records, datatype, fig_dir, low_frac=low_frac)
-    qc_drift(records, datatype, fig_dir, props=props, prop_labels=prop_labels, roles=roles,
-             order_col=order_col)
-    if paired_records:
-        qc_pair_confidence(paired_records, datatype, fig_dir, prop_labels=prop_labels)
 
 
 # ---------------------------------------------------------------------------
@@ -4025,8 +3907,8 @@ def _write_deck(pngs, out_path, count_tables=None) -> int:
     return n_tables + len(pngs)
 
 
-def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None) -> None:
-    """Compile every PNG in fig_dir into a 16:9 deck, one image per slide (centered, aspect-fit).
+def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="*.png") -> None:
+    """Compile every PNG in fig_dir (matching `pattern`) into a 16:9 deck, one image per slide (centered, aspect-fit).
     Grid heatmaps (*_heatmap_*.png) come first, before every other figure; the rest follow in
     filename order. The deck name should start with the analysis dir's date (e.g. '2026-09-22_<exp>_figures.pptx')
     — a warning is printed if it doesn't. No PNGs (or no fig_dir) -> no deck is written.
@@ -4037,18 +3919,18 @@ def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None) -> None:
 
     count_tables: optional {label: records} (e.g. {"iFXM": ifxm, "Coulter": coulter}, the records
     that fed the ridge / box plots, after any reject_outliers). Each becomes a table slide at the
-    START of the deck — a row per sample: cells before gating, after gating, and after outlier
+    START of the deck (the template does this for the QC deck) — a row per sample: cells before gating, after gating, and after outlier
     rejection per prop (more than 15 samples continue on extra slides)."""
     fig_dir, out_path = Path(fig_dir), Path(out_path)
-    if not any(fig_dir.glob("*.png")):
+    if not any(fig_dir.glob(pattern)):
         print(f"  no figures in {fig_dir.name} — {out_path.name} not written")
         return
     for p in (out_path, breakout_out):
         if p is not None and not re.match(r"\d{4}-?\d{2}-?\d{2}", Path(p).name):
             print(f"  WARNING: {Path(p).name} has no date prefix — set EXP_NAME to the full "
                   f"analysis dir name (e.g. '2026-09-22_<exp>')")
-    # Grid heatmaps lead the figure slides (right after the count tables); the rest stay alphabetical.
-    pngs = sorted(fig_dir.glob("*.png"), key=lambda p: ("_heatmap_" not in p.name, p.name))
+    # Grid heatmaps lead the figure slides (after any count tables); the rest stay alphabetical.
+    pngs = sorted(fig_dir.glob(pattern), key=lambda p: ("_heatmap_" not in p.name, p.name))
     if breakout_out is not None:
         breakouts = [p for p in pngs if is_breakout(p.name)]
         pngs = [p for p in pngs if not is_breakout(p.name)]

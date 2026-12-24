@@ -10,7 +10,7 @@ future run needs to recapitulate this analysis on a new dataset. Delete sections
 - Driver: `<driver>.py` (+ copied `biophys_plot_toolkit.py`), plugin version X.Y.Z
 
 ## Cells per sample
-<!-- Paste the driver's printed render_cell_counts table(s) (same as the deck's first slide). Note
+<!-- Paste the driver's printed render_cell_counts table(s) (same as the QC deck's first slides). Note
 any sample with has_gate = False (compiled ungated) or an unusually large drop. -->
 | Sample | Cells from | Before gating | After gating | After outlier rejection: mass | … |
 |---|---|---|---|---|---|
@@ -37,8 +37,8 @@ any sample with has_gate = False (compiled ungated) or an unusually large drop. 
   method: per-sample medians, hierarchical bootstrap 95% CI, Welch p on (log) per-sample medians
   (BH-adjusted), Cliff's δ on cells; tables in `<EXP_NAME>_fig/stats/`
 - `CELL_SPLIT`: `{sheet, col, reference}` — or none
-- QC deck (`<EXP_NAME>_qc.pptx`): `QC_ORDER_COL` (or metadata row order); samples flagged
-  (< 50% kept) and any repeated condition with visible drift
+- QC deck (`<EXP_NAME>_qc.pptx`): cells-per-sample tables and bars; samples flagged
+  (< 50% kept)
 - Processed data (`processed_data/<EXP_NAME>_processed.xlsx`): plotted iFXM cells, per sample — or skipped (why)
 - D2O-paired dry deck (`<EXP_NAME>_dry.pptx`): pair groups used (h2o / d2o runs) and skipped
   (why); medium density per run and its source (`FLUID_DENSITY` overrides and why); dry-property

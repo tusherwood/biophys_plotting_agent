@@ -88,9 +88,8 @@ Every block holds only gated cells (current files); see the metadata table above
   — plus confidence/QC columns (`pair_mass_confidence_score`, `pair_volume_confidence`,
   `pair_density_confidence`, `pair_qc_fail_mask`, `pair_qc_warn_mask`, `pair_status_code`,
   `pair_status_text`, `pair_mass_cell_index`, `pair_volume_cell_index`, `pair_matched_peak_index`,
-  `pair_media_density_g_per_mL`, `pair_buoyant_density`). The three confidence columns, when
-  present, are carried row-aligned as `record["qc"]` (trimmed with the props by `reject_outliers`)
-  for the QC deck's pairing-confidence plots. The loader requires `pair_mass_pg`,
+  `pair_media_density_g_per_mL`, `pair_buoyant_density`), which the
+  loader does not read (except the media density). The loader requires `pair_mass_pg`,
   `pair_volume_fl`, and `pair_cell_density_g_per_mL` to be present whenever a `pair_` block exists
   at all — it raises a clear error naming the sample if any are missing, rather than falling back.
 
@@ -123,7 +122,7 @@ of that sample shows the same cells. For legacy files the loaders add the gates 
 gating (as loaded). `reject_outliers` keeps it and appends its spec to `outlier_rejection`.
 `tk.cell_count_rows(records)` / `tk.render_cell_counts(records)` turn that into the per-sample
 table (before gating / after gating / after outlier rejection per prop) used in the plan, the
-notes and the deck's first slide(s) (`save_pptx(..., count_tables={"iFXM": ifxm, ...})`).
+notes and the QC deck's first slide(s) (`save_pptx(..., count_tables={"iFXM": ifxm_runs, ...})`).
 
 **Per-cell run time (paired records only).** `pair_` rows carry no timestamp, and
 `pair_mass_cell_index` does **not** index the (filtered) `mass_` block. `load_ifxm_paired` therefore
@@ -148,7 +147,7 @@ The loaders copy it into each record's meta as `pair_group` and `run_type` (`''`
 on the sheet). Both are structural. Without the sheet neither key exists and
 `main_deck_records` returns every record. A paired (`pair_`) record also carries `media_density`:
 the median of `pair_media_density_g_per_mL`, `pair_groups`' last-resort medium density.
-`main_deck_records` keeps h2o and untyped runs for the main / breakout / props-vs-time / QC-drift
+`main_deck_records` keeps h2o and untyped runs for the main / breakout / props-vs-time
 figures. `pair_groups` turns h2o + d2o groups into one record per group (see SKILL.md, "D2O-paired
 dry properties").
 
@@ -262,11 +261,11 @@ samples only) puts the `props_vs_time` figures in `<exp>_vs_time_fig/` and the d
 {datatype}_{prop}_qshift_by_{col}.png              # quantile_shift vs REFERENCES[col]
 stats/{datatype}_{prop}_stats_by_{col}.csv         # compare_to_reference table (in <exp>_fig/)
 ifxm-{cellcol}_{prop}_..._by_{cellcol}.png         # CELL_SPLIT figures (samples split per cell class)
-{datatype}_qc_cell_counts.png, {datatype}_qc_drift.png,
-{datatype}_qc_{confidence}_ridge.png, {datatype}_{prop}_vs_{confidence}.png   # QC deck (<exp>_qc_fig/)
+{datatype}_qc_cell_counts[_{k}].png                # QC deck bar graphs (in <exp>_qc_fig/)
 ```
 
-The QC deck (`qc_report`, default) goes to `<exp>_qc_fig/` → `<exp>_qc.pptx`.
+The QC deck (`qc_report`, default) goes to `<exp>_qc_fig/` → `<exp>_qc.pptx`: cells-per-sample
+tables, then the bar graphs.
 
 With h2o + d2o pair groups, `dry_report` writes `<exp>_dry_fig/` → `<exp>_dry.pptx`
 (`dryprop` ∈ `dry_mass`, `dry_volume`, `dry_density`, `water_fraction`):

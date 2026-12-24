@@ -94,8 +94,8 @@ the outlier question: `print(tk.render_cell_counts(tk.reject_outliers(ifxm, meth
 props=[...])))` (and the same for `coulter`). With the default joint trim, a
 paired sample's per-property columns are all equal. Point out any sample where
 gating or rejection removes an unusually large fraction. The same table goes in the notes (step 6)
-and on the first slide(s) of the main deck (`save_pptx(..., count_tables=...)`, already in the
-template). After the count tables, any grid heatmaps come first in the deck, ahead of every other
+and on the first slide(s) of the QC deck (`save_pptx(..., count_tables=...)`, already in the
+template), not in the main deck. The main deck opens with any grid heatmaps, ahead of every other
 figure.
 
 **Grid-search heatmaps — suggest, never assume.** If two annotation columns were varied *together*
@@ -197,9 +197,9 @@ the plan.
 run pairing groups runs of one biological sample measured in different media (`group_id`,
 `run_type` h2o / d2o / optiprep). The loaders put these in every record's meta as `pair_group` and
 `run_type` (structural, never a grouping column). In the plan:
-- Say the main, breakout, props-vs-time and QC-drift figures use only h2o and untyped runs
+- Say the main, breakout and props-vs-time figures use only h2o and untyped runs
   (`tk.main_deck_records`). D2O and optiprep buoyant masses are in a denser medium, so they never
-  share axes with H2O ones. The exports and the QC cell-count waterfall keep every run.
+  share axes with H2O ones. The exports and the QC deck keep every run.
 - Preview `tk.pair_groups(tk.reject_outliers(ifxm, ...))` and list the pair groups it finds, with
   each run's medium density and its source, plus anything skipped (an optiprep run, a group missing
   a fluid, a run with a run type but no group).
@@ -284,19 +284,15 @@ loudly rather than silently falling back.
      `"rolling_mean"` (moving average) or `"rolling_median"` (`window=` cells, default ~n/30), or
      `None`. x-axis auto-switches to minutes for runs under 1 h (`time_unit=`). Narrow
      `samples=`/`props=` or change `trend` only when the user asks.
-   - `qc_report(records, datatype, QC_FIG_DIR, paired_records=…)` — **always made, as a separate
+   - `qc_report(records, datatype, QC_FIG_DIR)` — **always made, as a separate
      default QC deck** (not in `build_plan`; **do not ask whether to make it**). It goes to
      `<exp>_qc_fig/` → `<exp>_qc.pptx`, never the main deck. Contents:
-     - `qc_cell_counts`: per-sample bars of cells before gating, after gating and after outlier
-       rejection, with % kept; samples keeping < 50% are flagged red.
-     - `qc_drift`: per-sample median ± IQR of each prop in acquisition order (metadata row order,
-       or `QC_ORDER_COL`). Samples sharing every annotation value (repeated conditions, e.g. a
-       control re-run through the session) are connected, with their drift in %/step.
-     - `qc_pair_confidence` (iFXM paired records only): a ridge of `mass_confidence_score` /
-       `volume_confidence` / `density_confidence` across samples, plus each prop vs its confidence.
-     Pass the same records as the main deck (after rejection) plus the `load_ifxm_paired` records.
-     Coulter gets the first two. Set `QC_ORDER_COL` only if the metadata has an acquisition
-     order/timestamp column and the row order isn't the run order.
+     - the cells-per-sample tables (`save_pptx(QC_FIG_DIR, QC_PPTX_OUT, count_tables=...,
+       pattern=tk.QC_PNG_PATTERN)`), first in the deck;
+     - `qc_cell_counts`: the same numbers as per-sample bars (before gating, after gating, after
+       outlier rejection), with % kept; samples keeping < 50% are flagged red.
+     Pass both the same records: every run after rejection (`ifxm_runs`), and `coulter`. The
+     `pattern` keeps PNGs left in the dir by older versions out of the deck.
    Keep `import biophys_plot_toolkit as tk` — do **not** inline helpers. Add the
    `reject_outliers` lines the user chose in step 2 (none if they declined); beyond that, tame a
    heavy tail with axis limits in the driver.
@@ -364,7 +360,7 @@ must use `fig.savefig` directly, call `tk.place_legend(ax)` immediately before i
 **Breakouts deck (default — keeps the main deck lean):** `plot_grouped` makes one ridge and one
 box figure per value of each grouping column (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`).
 `save_pptx(FIG_DIR, PPTX_OUT, ..., breakout_out=BREAKOUT_PPTX_OUT)` (in the template) puts those
-into `<exp>_breakouts.pptx`; `<exp>_figures.pptx` keeps the count tables and every all-sample
+into `<exp>_breakouts.pptx`; `<exp>_figures.pptx` keeps every all-sample
 figure (heatmaps, comparisons, crosses, timecourses, statistics) **and the per-group scatters**
 (`scatter_by(..., group_col=...)` stay in the main deck). The figures all stay in `FIG_DIR`; only
 the decks are split (`tk.is_breakout(name)` is the rule). Keep this split in every driver.
@@ -378,7 +374,7 @@ slide` when the text lands below `tk.SLIDE_MIN_PT` (7 pt). Built in so this does
   - box / ridge figures grow per sample only by `tk.BOX_W_IN` / `tk.RIDGE_ROW_IN`
     (`tk.box_figsize(n)` / `tk.ridge_figsize(n)`), so ~24 samples still fit at ~0.9×; ridge row
     labels are flattened to one line, and bold group labels under boxes wrap to their group's width;
-  - multi-panel grids (`scatter_by` — incl. the QC confidence scatters — `facet`,
+  - multi-panel grids (`scatter_by`, `facet`,
     `quantile_shift`) are split into pages of at most `tk.GRID_MAX_ROWS` (2) rows of `ncols`
     panels (`..._p1of3.png`, ...), each a landscape figure; pages of one figure share axis limits;
   - the QC cell-count chart splits evenly into pages of ≤ 16 samples.
@@ -448,7 +444,7 @@ of the joint trim, a property's plotted distribution can lose cells from its int
 from beyond its own fence. Unpaired mass-only / volume-only samples (and Coulter) have one property
 per cell, so they are trimmed on that property alone. Because fences are per sample, both iFXM record sets
 get the same spec, the same fences and so the same cells. Always apply the same `reject_outliers`
-call to both: `autoplot` and `qc_report` run `tk.check_same_cells(ifxm, ifxm_paired)` and stop with
+call to both: `autoplot` runs `tk.check_same_cells(ifxm, ifxm_paired)` and stops with
 an error naming the samples if the two sets hold different cells. Use `joint=False` only if the user explicitly
 asks for each property to be trimmed independently. Scatter records stay joint either way, so the
 scatter rows stay aligned.
