@@ -287,17 +287,19 @@ loudly rather than silently falling back.
      (least squares on the plotted cells) with its slope ± 95% CI per minute (`fit=`). Narrow
      `samples=`/`props=` or change `trend` only when the user asks.
    - `time_slopes_summary(paired_records, "ifxm", TIME_FIG_DIR, props=(…), roles=roles)` —
-     **always made: the first slide of the props-vs-time deck.** A boxplot of those fitted slopes
-     (raw units per minute) for mass, volume and density: one box over all samples, every sample's
-     point shown, colored / shaped by condition, dotted line at 0. The number beside a point is
-     that sample's slide
-     (crowded points stay unnumbered; the csv lists them all). Call it after
+     **always made: the first slide of the props-vs-time deck.** A forest plot of those fitted
+     slopes (raw units per minute) with 95% CIs: stacked mass, volume and density panels on one
+     sample axis, dotted line at 0, filled marker = the CI excludes 0, hollow = it includes 0. The
+     number under a sample is its slide. Samples are grouped by `color_col`, then `marker_col`, in
+     run order inside a group. Call it after
      `props_vs_time` with the same records, `samples=` and `props=`, then
-     `save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT, lead=tk.TIME_SLOPES_PATTERN)`. Color and marker shape
-     default to the first two grouping columns with 2–8 levels (`color_col=`, `marker_col=`).
+     `save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT, lead=tk.TIME_SLOPES_PATTERN)`. `color_col=` and
+     `marker_col=` default to the first two grouping columns with 2–8 levels.
      Samples with fewer than 30 timed cells are skipped with a note: report them. Density is
      derived from the same cells' mass and volume, so don't read its slopes as independent
-     evidence. The numbers, with 95% CIs, are in `ifxm_time_slopes.csv` in the fig dir.
+     evidence. The CIs are per sample and uncorrected: about 1 in 20 samples without drift gets a
+     filled marker, so look for drifts that repeat across replicates. The numbers are in
+     `ifxm_time_slopes.csv` in the fig dir.
    - `qc_report(records, datatype, QC_FIG_DIR)` — **always made, as a separate
      default QC deck** (not in `build_plan`; **do not ask whether to make it**). It goes to
      `<exp>_qc_fig/` → `<exp>_qc.pptx`, never the main deck. Contents:

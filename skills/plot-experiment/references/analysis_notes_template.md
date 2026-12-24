@@ -32,7 +32,7 @@ any sample with has_gate = False (compiled ungated) or an unusually large drop. 
 - `GRID_PAIRS`: `[...]` (show_repeats?) — or none
 - Cross-products (`cross_groups`), facets, hand-rolled figures: …
 - Breakouts deck (`<EXP_NAME>_breakouts.pptx`): plot_grouped per-group ridge/box figures — by which columns, or not made (default; made only on request)
-- Props-vs-time deck (`<EXP_NAME>_props_vs_time.pptx`): samples, props, trend; slope summary color / marker columns, samples skipped — or skipped (why)
+- Props-vs-time deck (`<EXP_NAME>_props_vs_time.pptx`): samples, props, trend; slope forest plot group / marker columns, samples skipped — or skipped (why)
 - Statistics: `REFERENCES` = `{...}` (or none — declined); strata each comparison was made within;
   method: per-sample medians, hierarchical bootstrap 95% CI, Welch p on (log) per-sample medians
   (BH-adjusted), Cliff's δ on cells; tables in `<EXP_NAME>_fig/stats/`
