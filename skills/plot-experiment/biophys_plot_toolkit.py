@@ -55,6 +55,7 @@ columns, ungated blocks) are still gated here, the old way: a paired cell must p
 reject_outliers tags what it did, so cell_count_rows / render_cell_counts / save_pptx can report
 the per-sample cell counts at every stage.
 """
+import itertools
 import re
 import shutil
 import textwrap
@@ -68,6 +69,7 @@ from matplotlib.colors import to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.text import Text
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 from pathlib import Path
 
@@ -1889,16 +1891,59 @@ def _time_trend(t, y, trend, bins, window):
                      f"'rolling_median', or None)")
 
 
+MIN_FIT_CELLS = 30                       # fewer timed cells than this -> no linear fit
+TIME_SLOPES_PATTERN = "*_time_slopes.png"  # time_slopes_summary's figure (save_pptx lead=)
+_FIT_COLOR = "#D55E00"
+_SLOPE_MARKERS = ("o", "^", "s", "D", "v", "P", "X", "*")
+
+
+def _timed_cells(r, props):
+    """(t in h, {prop: values}) of one load_ifxm_paired record: the cells with a finite run time
+    and finite values of every prop. None if there are fewer than 2. props_vs_time and
+    time_slopes_summary both use it, so a sample's slopes come from the cells on its slide."""
+    t = np.asarray(r.get("time_h", []), float)
+    ys = {p: np.asarray(r["props"].get(p, []), float) for p in props}
+    ys = {p: y for p, y in ys.items() if y.size and y.size == t.size}
+    if not t.size or not ys:
+        return None
+    keep = np.isfinite(t) & np.logical_and.reduce([np.isfinite(y) for y in ys.values()])
+    if keep.sum() < 2:
+        return None
+    return t[keep], {p: y[keep] for p, y in ys.items()}
+
+
+def _linear_fit(t, y):
+    """Ordinary least squares y = intercept + slope * t on single cells. Returns (slope, intercept,
+    95% CI half-width of the slope = 1.96 standard errors), or None with fewer than MIN_FIT_CELLS
+    cells or no spread in time."""
+    if t.size < MIN_FIT_CELLS or np.ptp(t) == 0:
+        return None
+    dt = t - t.mean()
+    sxx = (dt ** 2).sum()
+    slope = (dt * (y - y.mean())).sum() / sxx
+    intercept = y.mean() - slope * t.mean()
+    resid = y - (intercept + slope * t)
+    return slope, intercept, 1.96 * np.sqrt((resid ** 2).sum() / (t.size - 2) / sxx)
+
+
+def _label_unit(label) -> tuple:
+    """('Buoyant mass', 'pg') from 'Buoyant mass (pg)'; the unit is '' if there is none."""
+    m = re.match(r"^(.*?)\s*\(([^()]*)\)\s*$", label)
+    return (m.group(1), m.group(2)) if m else (label, "")
+
+
 def props_vs_time(records, datatype, fig_dir, *, samples=None, props=("mass", "vol", "density"),
                   prop_labels=None, trend="binned_median", bins=30, window=None,
-                  time_unit="auto", color="#0072B2") -> None:
+                  time_unit="min", color="#0072B2", fit=True) -> None:
     """Per-cell properties vs run time within ONE sample — one figure per sample, one stacked panel
     per prop (shared time axis): every cell as a dot plus a black trend line (see _time_trend) to
     show drift over the run. Not in build_plan: the driver runs it by DEFAULT into its own fig dir
     and deck (<exp>_vs_time_fig/ -> <exp>_props_vs_time.pptx). Pass load_ifxm_paired records
     (they carry the row-aligned per-cell `time_h`; reject_outliers(paired=True) keeps it aligned).
-    `samples`: sample names to plot (default: every record with times). `time_unit`: 'h', 'min',
-    or 'auto' (minutes when the run is under 1 h).
+    `samples`: sample names to plot (default: every record with times). `time_unit`: 'min'
+    (default), 'h', or 'auto' (minutes when the run is under 1 h). `fit`: also draw the linear
+    fit (dashed) and print its slope ± 95% CI, always per minute, above each panel — the numbers
+    time_slopes_summary plots.
     Files: {datatype}_{prop1-prop2-...}_vs_time_{slug(sample)}.png"""
     labels = {**dict(IFXM_PROPS), **(prop_labels or {})}
     trend_txt = {"binned_median": f"binned median ({bins} bins)",
@@ -1907,33 +1952,178 @@ def props_vs_time(records, datatype, fig_dir, *, samples=None, props=("mass", "v
     for r in records:
         if wanted is not None and r["sample"] not in wanted:
             continue
-        t = np.asarray(r.get("time_h", []), float)
-        ys = {p: np.asarray(r["props"].get(p, []), float) for p in props}
-        ys = {p: y for p, y in ys.items() if y.size and y.size == t.size}
-        if not t.size or not ys:
+        cells = _timed_cells(r, props)
+        if cells is None:
             print(f"  props_vs_time: {r['sample']} has no per-cell times — skipped "
                   f"(use load_ifxm_paired records)")
             continue
-        keep = np.isfinite(t) & np.logical_and.reduce([np.isfinite(y) for y in ys.values()])
-        if keep.sum() < 2:
-            continue
-        unit = time_unit if time_unit != "auto" else ("min" if np.nanmax(t[keep]) < 1 else "h")
-        tt = t[keep] * (60 if unit == "min" else 1)
+        t, ys = cells
+        unit = time_unit if time_unit != "auto" else ("min" if t.max() < 1 else "h")
+        tt = t * (60 if unit == "min" else 1)
 
         fig, axes = plt.subplots(len(ys), 1, figsize=(11, 3 * len(ys)), sharex=True, squeeze=False)
+        fitted = False
         for ax, (p, y) in zip(axes[:, 0], ys.items()):
-            y = y[keep]
             ax.scatter(tt, y, s=3, alpha=0.4, color=color, linewidths=0, rasterized=True)
             if trend:
                 tx, ty = _time_trend(tt, y, trend, bins, window)
                 ax.plot(tx, ty, color="black", lw=1.8)
+            res = _linear_fit(t * 60, y) if fit else None
+            if res:
+                fitted = True
+                slope, intercept, ci = res
+                ends = np.array([t.min(), t.max()])
+                ax.plot(ends * (60 if unit == "min" else 1), intercept + slope * ends * 60,
+                        color=_FIT_COLOR, lw=2, ls="--")
+                yunit = _label_unit(labels.get(p, p))[1]
+                ax.set_title(f"slope = {slope:+.3g} ± {ci:.3g} {yunit}/min (95% CI)",
+                             loc="right", fontsize=9, color=_FIT_COLOR)
             ax.set_ylabel(labels.get(p, p))
         axes[-1, 0].set_xlabel(f"Time since run start ({unit})")
         line = f"; black = {trend_txt.get(trend, trend)}" if trend else ""
-        axes[0, 0].set_title(f"{datatype} {r['sample']} — per-cell properties over time "
-                             f"(n={int(keep.sum())}{line})", fontsize=10, fontweight="bold")
+        line += "; dashed = linear fit" if fitted else ""
+        fig.suptitle(f"{datatype} {r['sample']} — per-cell properties over time "
+                     f"(n={t.size}{line})", fontsize=10, fontweight="bold")
         fig.tight_layout()
         _save(fig, f"{datatype}_{'-'.join(ys)}_vs_time_{_slug(r['sample'])}.png", fig_dir)
+
+
+def _label_points(ax, xs, ys, texts, fontsize) -> int:
+    """Write each text beside its point where it covers no marker and no other label, trying
+    positions around the point, most isolated points first. Points with no free spot stay
+    unlabelled; returns how many. Call after the layout and axis limits are final."""
+    fig = ax.figure
+    renderer = fig.canvas.get_renderer()
+    px = fig.dpi / 72
+    pts = ax.transData.transform(np.column_stack([xs, ys]))
+    dist = np.hypot(*(pts[:, None] - pts[None]).transpose(2, 0, 1))
+    crowding = (dist < 40 * px).sum(axis=1)
+    half = 3.5 * px                                       # marker half-size
+    boxes = [(x - half, y - half, x + half, y + half) for x, y in pts]
+    frame = ax.get_window_extent(renderer)
+    spots = [(dx * d, dy * d) for d in (5, 10, 15)
+             for dx, dy in ((1, 1), (1, -1), (-1, 1), (-1, -1), (1.2, 0), (-1.2, 0), (0, 1.2), (0, -1.2))]
+    missed = 0
+    for i in np.argsort(crowding, kind="stable"):
+        for dx, dy in spots:
+            t = ax.annotate(texts[i], (xs[i], ys[i]), xytext=(dx, dy), textcoords="offset points",
+                            fontsize=fontsize, zorder=4,
+                            ha="left" if dx > 0 else "right" if dx < 0 else "center",
+                            va="bottom" if dy > 0 else "top" if dy < 0 else "center",
+                            arrowprops=dict(arrowstyle="-", lw=0.5, color="0.4", shrinkA=0,
+                                            shrinkB=3) if max(abs(dx), abs(dy)) > 7 else None)
+            t.update_positions(renderer)                  # resolve the offset before measuring
+            b = Text.get_window_extent(t, renderer)
+            if (b.x0 > frame.x0 and b.x1 < frame.x1 and b.y0 > frame.y0 and b.y1 < frame.y1
+                    and not any(b.x0 < x1 and b.x1 > x0 and b.y0 < y1 and b.y1 > y0
+                                for x0, y0, x1, y1 in boxes)):
+                boxes.append((b.x0, b.y0, b.x1, b.y1))
+                break
+            t.remove()
+        else:
+            missed += 1
+    return missed
+
+
+def time_slopes_summary(records, datatype, fig_dir, *, samples=None,
+                        props=("mass", "vol", "density"), prop_labels=None, roles=None,
+                        color_col=None, marker_col=None) -> None:
+    """First slide of the props-vs-time deck: each sample's linear-fit slopes over run time (per
+    minute, raw units) against each other, one panel per pair of props, one point per sample with
+    95% CI bars. Same records, cells and fits as props_vs_time. Call it AFTER props_vs_time with
+    the same fig_dir, then save_pptx(..., lead=TIME_SLOPES_PATTERN): the number beside each point
+    is that sample's slide in the deck, read from the figures in fig_dir (points too crowded to
+    label are left bare; the csv lists every sample's slide). Axes span every point and zero;
+    long CI bars may run past the edge. Samples with fewer than
+    MIN_FIT_CELLS timed cells are skipped with a note.
+    color_col / marker_col: annotation columns for color and marker shape (default: the first two
+    grouping columns with 2 to 8 levels).
+    Density is derived from the same cells' mass and volume, so its slope is not independent of
+    theirs.
+    Files: {datatype}_time_slopes.png, {datatype}_time_slopes.csv (the numbers)"""
+    fig_dir = Path(fig_dir)
+    roles = roles or infer_roles(records)
+    labels = {**dict(IFXM_PROPS), **(prop_labels or {})}
+    wanted = None if samples is None else set(samples)
+    lead = {p.name for p in fig_dir.glob(TIME_SLOPES_PATTERN)}
+    slides = {n: i for i, n in enumerate(sorted(p.name for p in fig_dir.glob("*.png")
+                                                if p.name not in lead), start=2)}
+    rows, recs = [], []
+    for r in records:
+        if wanted is not None and r["sample"] not in wanted:
+            continue
+        cells = _timed_cells(r, props)
+        fits = {p: _linear_fit(cells[0] * 60, y) for p, y in cells[1].items()} if cells else {}
+        if len(fits) < len(props) or not all(fits.values()):
+            print(f"  time_slopes_summary: {r['sample']} skipped — needs {MIN_FIT_CELLS}+ cells "
+                  f"with a run time and every property")
+            continue
+        name = f"{datatype}_{'-'.join(cells[1])}_vs_time_{_slug(r['sample'])}.png"
+        row = {"sample": r["sample"], "slide": slides.get(name), "n_cells": cells[0].size}
+        for p, (slope, _, ci) in fits.items():
+            row[f"{p}_slope_per_min"], row[f"{p}_slope_ci95"] = slope, ci
+        rows.append(row)
+        recs.append(r)
+    pairs = list(itertools.combinations(props, 2))
+    if not rows or not pairs:
+        print("  time_slopes_summary: nothing to plot (needs 2+ properties and a fitted sample)")
+        for p in fig_dir.glob(f"{datatype}_time_slopes.*"):   # don't leave an old one to lead the deck
+            p.unlink()
+        return
+
+    auto = [c for c, i in roles.items() if i["role"] in ("boolean", "categorical", "ordered")
+            and 2 <= len(group_order(recs, c, roles)) <= len(_SLOPE_MARKERS)]
+    color_col = color_col or next((c for c in auto if c != marker_col), None)
+    marker_col = marker_col or next((c for c in auto if c != color_col), None)
+    colors = color_map_for(recs, color_col, roles) if color_col else {}
+    markers = dict(zip(group_order(recs, marker_col, roles), itertools.cycle(_SLOPE_MARKERS))) \
+        if marker_col else {}
+
+    fig, axes = plt.subplots(1, len(pairs), figsize=(max(7, 5.4 * len(pairs)), 7.6),
+                             squeeze=False)
+    for ax, (px, py) in zip(axes[0], pairs):
+        ax.axhline(0, color="0.6", lw=0.9, ls="--", zorder=0)
+        ax.axvline(0, color="0.6", lw=0.9, ls="--", zorder=0)
+        for r, row in zip(recs, rows):
+            c = colors.get(rget(r, color_col), "0.5") if color_col else "#0072B2"
+            m = markers.get(rget(r, marker_col), "o") if marker_col else "o"
+            x, y = row[f"{px}_slope_per_min"], row[f"{py}_slope_per_min"]
+            ax.errorbar(x, y, xerr=row[f"{px}_slope_ci95"], yerr=row[f"{py}_slope_ci95"],
+                        fmt="none", ecolor=c, elinewidth=0.7, alpha=0.35, zorder=1)
+            ax.scatter(x, y, s=42, color=c, marker=m, edgecolors="white", linewidths=0.6, zorder=2)
+        for axis, p in ((ax.xaxis, px), (ax.yaxis, py)):
+            name, unit = _label_unit(labels.get(p, p))
+            axis.set_label_text(f"{name} slope ({unit}/min)", fontsize=12)
+            vals = [row[f"{p}_slope_per_min"] for row in rows] + [0]
+            pad = 0.08 * np.ptp(vals) or 1
+            (ax.set_xlim if axis is ax.xaxis else ax.set_ylim)(min(vals) - pad, max(vals) + pad)
+            axis.set_major_locator(MaxNLocator(6))
+        ax.ticklabel_format(style="sci", scilimits=(-2, 4), axis="both")
+    handles = [Line2D([], [], ls="", marker="o", color=c, markersize=7,
+                                       label=value_label(color_col, v, roles))
+               for v, c in colors.items()]
+    handles += [Line2D([], [], ls="", marker=m, color="0.35", markersize=7,
+                                        label=value_label(marker_col, v, roles))
+                for v, m in markers.items()]
+    numbered = "; number = slide in this deck" if any(row["slide"] for row in rows) else ""
+    fig.suptitle(f"{datatype} — change over the run: linear-fit slopes per sample\n"
+                 f"(n={len(rows)} samples; bars = 95% CI{numbered})", fontsize=13,
+                 fontweight="bold")
+    fig.tight_layout(rect=(0, 0.07 if handles else 0, 1, 1))
+    if handles:
+        fig.legend(handles=handles, loc="lower center", ncol=min(len(handles), 8), frameon=False,
+                   fontsize=11)
+    numbers = [i for i, row in enumerate(rows) if row["slide"]]
+    for ax, (px, py) in zip(axes[0], pairs):
+        if numbers:
+            missed = _label_points(ax, [rows[i][f"{px}_slope_per_min"] for i in numbers],
+                                   [rows[i][f"{py}_slope_per_min"] for i in numbers],
+                                   [str(rows[i]["slide"]) for i in numbers], fontsize=9)
+            if missed:
+                print(f"  time_slopes_summary: {py} vs {px}: {missed} crowded points not numbered "
+                      f"(see {datatype}_time_slopes.csv)")
+    _save(fig, f"{datatype}_time_slopes.png", fig_dir)
+    pd.DataFrame(rows).to_csv(fig_dir / f"{datatype}_time_slopes.csv", index=False)
 
 
 def facet(records, prop, ylabel, datatype, fig_dir, *, facet_col, roles=None, inner="box",
@@ -3907,11 +4097,15 @@ def _write_deck(pngs, out_path, count_tables=None) -> int:
     return n_tables + len(pngs)
 
 
-def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="*.png") -> None:
+def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="*.png",
+              lead=None) -> None:
     """Compile every PNG in fig_dir (matching `pattern`) into a 16:9 deck, one image per slide (centered, aspect-fit).
     Grid heatmaps (*_heatmap_*.png) come first, before every other figure; the rest follow in
     filename order. The deck name should start with the analysis dir's date (e.g. '2026-09-22_<exp>_figures.pptx')
     — a warning is printed if it doesn't. No PNGs (or no fig_dir) -> no deck is written.
+
+    lead: optional filename pattern of figures to put before all others (heatmaps included), e.g.
+    TIME_SLOPES_PATTERN for the props-vs-time deck.
 
     breakout_out: optional path of a second deck (e.g. '<exp>_breakouts.pptx') that takes
     plot_grouped's per-group detail figures (is_breakout: {datatype}_{prop}_{ridge|box}_{col}=
@@ -3930,7 +4124,8 @@ def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="
             print(f"  WARNING: {Path(p).name} has no date prefix — set EXP_NAME to the full "
                   f"analysis dir name (e.g. '2026-09-22_<exp>')")
     # Grid heatmaps lead the figure slides (after any count tables); the rest stay alphabetical.
-    pngs = sorted(fig_dir.glob(pattern), key=lambda p: ("_heatmap_" not in p.name, p.name))
+    pngs = sorted(fig_dir.glob(pattern), key=lambda p: (
+        not (lead and p.match(lead)), "_heatmap_" not in p.name, p.name))
     if breakout_out is not None:
         breakouts = [p for p in pngs if is_breakout(p.name)]
         pngs = [p for p in pngs if not is_breakout(p.name)]

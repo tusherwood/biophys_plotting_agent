@@ -256,6 +256,7 @@ samples only) puts the `props_vs_time` figures in `<exp>_vs_time_fig/` and the d
 {datatype}_{prop}_{kind}_by_{colA}-x-{colB}.png    # cross_groups (crossing on request)
 {datatype}_{prop}_heatmap_{colX}-x-{colY}.png      # grid_heatmap (grid search, user-confirmed)
 {datatype}_{prop1-prop2-...}_vs_time_{slug(sample)}.png  # props_vs_time (per sample, default; in <exp>_vs_time_fig/)
+{datatype}_time_slopes.png / .csv                  # time_slopes_summary (first slide of that deck; same dir)
 {datatype}_{prop}_repsummary_by_{col}.png          # replicate_summary (per-sample medians [+ stats])
 {datatype}_{prop}_foldchange_by_{col}.png          # fold_change forest vs REFERENCES[col]
 {datatype}_{prop}_qshift_by_{col}.png              # quantile_shift vs REFERENCES[col]

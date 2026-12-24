@@ -240,7 +240,12 @@ def main() -> None:
         tk.props_vs_time(ifxm_paired, "ifxm", TIME_FIG_DIR,
                          props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],
                          prop_labels=IFXM_LABELS, trend="binned_median")
-        tk.save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT)
+        # First slide: each sample's linear-fit slopes (per min) against each other. After
+        # props_vs_time (its point numbers are slide numbers). color_col= / marker_col= optional.
+        tk.time_slopes_summary(ifxm_paired, "ifxm", TIME_FIG_DIR,
+                               props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],
+                               prop_labels=IFXM_LABELS, roles=roles)
+        tk.save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT, lead=tk.TIME_SLOPES_PATTERN)
 
     # --- Default third deck: QC — cells per sample before gating / after gating / after outlier
     # rejection, as tables (first slides) then bar graphs. Every run after rejection, D2O / optiprep

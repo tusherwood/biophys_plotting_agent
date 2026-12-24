@@ -282,8 +282,20 @@ loudly rather than silently falling back.
      block's `peak_time_h`), which `reject_outliers` keeps aligned, so the outlier
      choice from step 2 applies here too. `trend`: `"binned_median"` (`bins=30`),
      `"rolling_mean"` (moving average) or `"rolling_median"` (`window=` cells, default ~n/30), or
-     `None`. x-axis auto-switches to minutes for runs under 1 h (`time_unit=`). Narrow
+     `None`. The x-axis is in minutes (`time_unit=`). Each panel also has the dashed linear fit
+     (least squares on the plotted cells) with its slope ± 95% CI per minute (`fit=`). Narrow
      `samples=`/`props=` or change `trend` only when the user asks.
+   - `time_slopes_summary(paired_records, "ifxm", TIME_FIG_DIR, props=(…), roles=roles)` —
+     **always made: the first slide of the props-vs-time deck.** Those fitted slopes against each
+     other (mass vs volume, mass vs density, volume vs density; raw units per minute), one point
+     per sample with 95% CI bars. The number beside a point is that sample's slide
+     (crowded points stay unnumbered; the csv lists them all). Call it after
+     `props_vs_time` with the same records, `samples=` and `props=`, then
+     `save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT, lead=tk.TIME_SLOPES_PATTERN)`. Color and marker shape
+     default to the first two grouping columns with 2–8 levels (`color_col=`, `marker_col=`).
+     Samples with fewer than 30 timed cells are skipped with a note: report them. Density is
+     derived from the same cells' mass and volume, so don't read the density panels as independent
+     evidence. The numbers are also in `ifxm_time_slopes.csv` in the fig dir.
    - `qc_report(records, datatype, QC_FIG_DIR)` — **always made, as a separate
      default QC deck** (not in `build_plan`; **do not ask whether to make it**). It goes to
      `<exp>_qc_fig/` → `<exp>_qc.pptx`, never the main deck. Contents:
@@ -333,7 +345,7 @@ plus `<exp>_figures.pptx` (with `<exp>` the dated analysis dir name) holding the
 figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figures (see "Breakouts
 deck" below), and — for iFXM with paired
 samples — the per-sample `{datatype}_{props}_vs_time_{sample}.png` figures in `<exp>_vs_time_fig/`
-compiled into `<exp>_props_vs_time.pptx`, the QC figures in `<exp>_qc_fig/` compiled into
+compiled into `<exp>_props_vs_time.pptx` after the `{datatype}_time_slopes.png` summary, the QC figures in `<exp>_qc_fig/` compiled into
 `<exp>_qc.pptx`, the stats tables in `<exp>_fig/stats/` (when `REFERENCES` is set), and (iFXM)
 the plotted cells to
 `processed_data/<exp>_processed.xlsx` (see "Processed-data export" below). You then write
