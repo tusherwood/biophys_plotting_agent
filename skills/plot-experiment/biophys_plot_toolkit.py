@@ -4636,6 +4636,64 @@ def _add_count_slides(prs, layout, label, records) -> int:
     return len(chunks)
 
 
+_META_ROWS_PER_SLIDE = 20
+
+
+def _metadata_table(records) -> tuple:
+    """(header, rows) of the samples' meta_* columns: a row per sample in metadata order, 'meta_'
+    stripped from the labels, blank cells left blank. ([], []) without any such column."""
+    cols = [c for c in dict.fromkeys(c for r in records for c in r["meta"]) if c.startswith("meta_")]
+    if not cols:
+        return [], []
+
+    def text(v):
+        return "" if v is None else f"{v:g}" if isinstance(v, (float, np.floating)) else str(v)
+    return (["Sample"] + [c[len("meta_"):] for c in cols],
+            [[str(r["sample"])] + [text(rget(r, c)) for c in cols] for r in records])
+
+
+def _add_metadata_slides(prs, layout, label, records) -> int:
+    """Table slide(s) of every sample's meta_* annotations (_metadata_table), columns as wide as
+    their text needs. More than _META_ROWS_PER_SLIDE samples continue on extra slides."""
+    from pptx.enum.text import MSO_ANCHOR
+    from pptx.util import Inches, Pt
+
+    header, body = _metadata_table(records)
+    if not body:
+        print(f"  no meta_* columns in the {label} metadata — no sample table")
+        return 0
+    n = _META_ROWS_PER_SLIDE
+    chunks = [body[i:i + n] for i in range(0, len(body), n)]
+    margin, width = Inches(0.4), prs.slide_width - Inches(0.8)
+    # longest text per column; a header may wrap at '_' / '-', so only its longest piece counts
+    need = [max([len(row[j]) for row in body]
+                + [len(x) for x in re.split(r"[_\s-]", header[j])] + [4]) + 2
+            for j in range(len(header))]
+    size = min(11, max(7, int(width / 12700 / (0.56 * sum(need)))))       # pt that fits the widths
+    for k, chunk in enumerate(chunks, 1):
+        slide = prs.slides.add_slide(layout)
+        title = f"Samples — {label}" + (f" ({k}/{len(chunks)})" if len(chunks) > 1 else "")
+        tb = slide.shapes.add_textbox(margin, Inches(0.2), width, Inches(0.55)).text_frame
+        tb.text = title
+        tb.paragraphs[0].runs[0].font.size = Pt(24)
+        tb.paragraphs[0].runs[0].font.bold = True
+        table = slide.shapes.add_table(len(chunk) + 1, len(header), margin, Inches(0.85), width,
+                                       Inches(0.29) * (len(chunk) + 1)).table
+        for j, w in enumerate(need):
+            table.columns[j].width = int(width * w / sum(need))
+        for i, cells in enumerate([header] + chunk):
+            for j, value in enumerate(cells):
+                cell = table.cell(i, j)
+                cell.margin_top = cell.margin_bottom = Inches(0.03)
+                cell.margin_left = cell.margin_right = Inches(0.06)
+                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                cell.text = value
+                for run in cell.text_frame.paragraphs[0].runs:
+                    run.font.size = Pt(size)
+                    run.font.bold = i == 0
+    return len(chunks)
+
+
 # plot_grouped's per-group detail figures ({datatype}_{prop}_{ridge|box}_{col}={value}.png): one
 # figure per value of the grouping column. Made only on request (build_plan(breakouts=True));
 # save_pptx(breakout_out=...) then puts them in their own deck, and save_pptx(skip_breakouts=True)
@@ -4648,7 +4706,7 @@ def is_breakout(png_name) -> bool:
     return bool(_BREAKOUT_RE.search(Path(png_name).name))
 
 
-def _write_deck(pngs, out_path, count_tables=None, sections=None) -> int:
+def _write_deck(pngs, out_path, count_tables=None, sections=None, sample_tables=None) -> int:
     from PIL import Image as PILImage
     from pptx import Presentation
     from pptx.util import Inches, Emu
@@ -4660,6 +4718,8 @@ def _write_deck(pngs, out_path, count_tables=None, sections=None) -> int:
 
     n_tables = sum(_add_count_slides(prs, blank_layout, label, recs)
                    for label, recs in (count_tables or {}).items() if recs)
+    n_meta = sum(_add_metadata_slides(prs, blank_layout, label, recs)
+                 for label, recs in (sample_tables or {}).items() if recs)
     for png in pngs:
         img_w, img_h = PILImage.open(png).size
         if img_w / img_h > slide_w / slide_h:
@@ -4672,11 +4732,13 @@ def _write_deck(pngs, out_path, count_tables=None, sections=None) -> int:
         slide.shapes.add_picture(str(png), left=left, top=top, width=w, height=h)
 
     if sections:
-        _add_sections(prs, ([("Cell counts", n_tables)] if n_tables else []) + sections)
+        _add_sections(prs, ([("Cell counts", n_tables)] if n_tables else [])
+                      + ([("Samples", n_meta)] if n_meta else []) + sections)
     prs.save(str(out_path))
-    print(f"  saved {Path(out_path).name} ({n_tables + len(pngs)} slides"
-          + (f", {n_tables} cell-count table" if n_tables else "") + ")")
-    return n_tables + len(pngs)
+    print(f"  saved {Path(out_path).name} ({n_tables + n_meta + len(pngs)} slides"
+          + (f", {n_tables} cell-count table" if n_tables else "")
+          + (f", {n_meta} sample table" if n_meta else "") + ")")
+    return n_tables + n_meta + len(pngs)
 
 
 def save_pptx(fig_dir, out_path, count_tables=None, breakout_out=None, pattern="*.png",
@@ -4751,11 +4813,13 @@ def _add_sections(prs, sections) -> None:
             etree.SubElement(slides, f"{{{p14}}}sldId", id=str(next(ids)))
 
 
-def save_decks(figures, main_out, aux_out, breakout_out=None) -> None:
+def save_decks(figures, main_out, aux_out, breakout_out=None, sample_tables=None) -> None:
     """The main, aux (and, when requested, breakouts) decks from the figures THIS run made
     (autoplot's return value + collect_figures), one image per slide. PNGs left in the fig dir by
     earlier runs never get in. Slides are grouped into PowerPoint sections in the order of
-    SECTIONS (density, volume, mass, property vs property, other), in plotting order within each."""
+    SECTIONS (density, volume, mass, property vs property, other), in plotting order within each.
+    sample_tables: {label: records}, e.g. {"iFXM": ifxm_runs, "Coulter": coulter}. Each opens the aux
+    deck as a table of its samples (rows) by meta_* annotations (columns), in a Samples section."""
     for deck, out in (("main", main_out), ("aux", aux_out), ("breakouts", breakout_out)):
         figs = [f for f in figures if f["deck"] == deck]
         if out is None:
@@ -4770,5 +4834,6 @@ def save_decks(figures, main_out, aux_out, breakout_out=None) -> None:
                   for s in SECTIONS]
         by_sec = [(s, ps) for s, ps in by_sec if ps]
         _write_deck([p for _, ps in by_sec for p in ps], out,
-                    sections=[(s, len(ps)) for s, ps in by_sec])
+                    sections=[(s, len(ps)) for s, ps in by_sec],
+                    sample_tables=sample_tables if deck == "aux" else None)
         print("    sections: " + ", ".join(f"{s} ({len(ps)})" for s, ps in by_sec))

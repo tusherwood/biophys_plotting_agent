@@ -400,7 +400,8 @@ from every PNG in the fig dir, so leftovers from earlier runs never get in. Slid
 collapsible PowerPoint sections: **Density, Volume, Mass** (Coulter volume is under Volume), then
 Property vs property and Other.
 - `<exp>_figures.pptx` (main): per section, heatmaps, % change forests, then the picked box plots.
-- `<exp>_aux.pptx`: ridges, replicate summaries, decile shifts, timecourses, and the
+- `<exp>_aux.pptx`: first a table of the samples (rows) by their `meta_*` annotations (columns,
+  without the `meta_` prefix; more than 20 samples continue on the next slide), then ridges, replicate summaries, decile shifts, timecourses, and the
   property-vs-property scatters. **These never go in the main deck unless the user asks**; then add
   the type to `MAIN_EXTRA` (names in `tk.AUX_KINDS`).
 - Hand-rolled figures must be drawn inside `with tk.collect_figures(figures, prop=..., deck=...):`,

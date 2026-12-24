@@ -250,7 +250,9 @@ def main() -> None:
     #   tk.place_legend(ax, handles=[...], loc="upper right")   # moves itself if that spot is busy
     #   tk._save(fig, "my_fig.png", FIG_DIR)                    # also re-checks every legend
 
-    tk.save_decks(figures, PPTX_OUT, AUX_PPTX_OUT, BREAKOUT_PPTX_OUT if BREAKOUTS else None)
+    # The aux deck opens with a table of every sample's meta_* annotations, as in the metadata sheet.
+    tk.save_decks(figures, PPTX_OUT, AUX_PPTX_OUT, BREAKOUT_PPTX_OUT if BREAKOUTS else None,
+                  sample_tables={"iFXM": ifxm_runs if ifxm else [], "Coulter": coulter})
 
     # --- Default second deck: per-cell mass/vol/density vs run time, one slide per sample ---
     # Every paired sample; trend 'binned_median' (bins=) | 'rolling_mean' | 'rolling_median'

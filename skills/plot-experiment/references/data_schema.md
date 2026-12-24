@@ -242,7 +242,7 @@ file, a missing gate → unbounded (no cutoff); a missing grouping column just m
 `<exp>` (`EXP_NAME`) is the full analysis dir name **including its date prefix**
 (e.g. `2026-09-22_fl5_wnki_conc-curves`), so decks are `2026-09-22_fl5_wnki_conc-curves_figures.pptx`.
 Figures go to `<exp>_fig/`; the decks to `<exp>_figures.pptx` (heatmaps, % change forests, picked
-box plots) and `<exp>_aux.pptx` (ridges, replicate summaries, decile shifts, timecourses, scatters),
+box plots) and `<exp>_aux.pptx` (sample table, ridges, replicate summaries, decile shifts, timecourses, scatters),
 each in Density / Volume / Mass sections. Only on request
 (`build_plan(breakouts=True)`), `plot_grouped`'s per-group
 detail figures (`{datatype}_{prop}_{ridge|box}_{col}={value}.png`), which go to
