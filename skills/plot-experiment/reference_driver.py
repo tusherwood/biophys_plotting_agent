@@ -245,8 +245,8 @@ def main() -> None:
         tk.props_vs_time(ifxm_paired, "ifxm", TIME_FIG_DIR,
                          props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],
                          prop_labels=IFXM_LABELS, trend="binned_median")
-        # First slide: forest plot of each sample's linear-fit slope (per min) ± 95% CI, grouped by
-        # condition. After props_vs_time (its sample numbers are slide numbers). color_col= (groups)
+        # First two slides: each sample's linear-fit slope (per min) as a forest plot (± 95% CI, grouped
+        # by condition), then as boxplots. After props_vs_time (its sample numbers are slide numbers). color_col= (groups)
         # and marker_col= (subgroups) optional.
         tk.time_slopes_summary(ifxm_paired, "ifxm", TIME_FIG_DIR,
                                props=[p for p in ("mass", "vol", "density") if p in IFXM_LABELS],

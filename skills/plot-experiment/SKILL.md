@@ -287,11 +287,15 @@ loudly rather than silently falling back.
      (least squares on the plotted cells) with its slope ± 95% CI per minute (`fit=`). Narrow
      `samples=`/`props=` or change `trend` only when the user asks.
    - `time_slopes_summary(paired_records, "ifxm", TIME_FIG_DIR, props=(…), roles=roles)` —
-     **always made: the first slide of the props-vs-time deck.** A forest plot of those fitted
-     slopes (raw units per minute) with 95% CIs: stacked mass, volume and density panels on one
+     **always made: the first two slides of the props-vs-time deck**, showing those fitted slopes
+     (raw units per minute). Slide 1 is a forest plot with 95% CIs: stacked mass, volume and density panels on one
      sample axis, dotted line at 0, filled marker = the CI excludes 0, hollow = it includes 0. The
      number under a sample is its slide. Samples are grouped by `color_col`, then `marker_col`, in
-     run order inside a group. Call it after
+     run order inside a subgroup; the title says so. Without a time column the order is the
+     metadata row order and the title says that instead: pass `rows_in_run_order=True` only if you
+     checked that the rows are in run order (e.g. run times in the sample names). Slide 2 is boxplots: one box per property over all samples, every
+     sample's point colored / shaped by condition and numbered (crowded points stay unnumbered),
+     dotted line at 0. Call it after
      `props_vs_time` with the same records, `samples=` and `props=`, then
      `save_pptx(TIME_FIG_DIR, TIME_PPTX_OUT, lead=tk.TIME_SLOPES_PATTERN)`. `color_col=` and
      `marker_col=` default to the first two grouping columns with 2–8 levels.
@@ -350,7 +354,7 @@ figures, `<exp>_breakouts.pptx` holding `plot_grouped`'s per-group detail figure
 requested; see "Breakouts deck" below), and — for iFXM with paired
 samples — the per-sample `{datatype}_{props}_vs_time_{sample}.png` figures in `<exp>_vs_time_fig/`
 compiled into `<exp>_props_vs_time.pptx` after the
-`{datatype}_time_slopes.png` summary, the QC figures in `<exp>_qc_fig/` compiled into
+`{datatype}_time_slopes.png` and `{datatype}_time_slopes_box.png` summaries, the QC figures in `<exp>_qc_fig/` compiled into
 `<exp>_qc.pptx`, the stats tables in `<exp>_fig/stats/` (when `REFERENCES` is set), and (iFXM)
 the plotted cells to
 `processed_data/<exp>_processed.xlsx` (see "Processed-data export" below). You then write
