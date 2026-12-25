@@ -130,7 +130,9 @@ and pin the column to `ordered` in `ROLE_OVERRIDES` if they want time as a condi
   column, vehicle flags that only mean "no drug".
 - `tk.scope_comparison` keeps samples with a value in every compared column, holds the other
   varying columns at their control (stated in the title), and for a cross keeps only levels that
-  have a counterpart.
+  have a counterpart. For a partial design where the unmatched levels matter (a rescue series),
+  offer `{"cols": (a, b), "trim": False}`, which keeps them. A column that would cost whole groups
+  if held is left alone and named in the title ("groups also differ in ...").
 - `tk.split_comparison` keeps a box plot to `MAX_SAMPLES` (20): over that, it splits by a compared
   column with its control repeated, if that gets every plot under the limit; otherwise it draws one
   box per condition with each sample's median as a dot. Samples are never dropped to fit.

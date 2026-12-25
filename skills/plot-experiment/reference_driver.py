@@ -107,7 +107,8 @@ BLANKS = {}
 
 # The box-plot comparisons the user picked: column names and (col, col) crosses, e.g.
 # ["meta_osmolyte", ("meta_osmolyte", "meta_drug")]. EMPTY by default: render_plan lists the
-# candidates with their sample counts. Each is drawn on only the relevant samples, at most
+# candidates with their sample counts. {"cols": (col, col), "trim": False} keeps levels without a
+# counterpart (partial designs). Each is drawn on only the relevant samples, at most
 # MAX_SAMPLES per plot.
 COMPARISONS = []
 MAX_SAMPLES = tk.MAX_BOX_SAMPLES

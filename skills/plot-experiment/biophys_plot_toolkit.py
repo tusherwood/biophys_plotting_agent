@@ -2279,7 +2279,7 @@ def suggest_blanks(records, roles=None) -> dict:
     """What a blank cell probably means in each grouping column that has some, for the user to
     confirm into the driver's BLANKS (never applied automatically). 'none' (a control level) when
     the blank samples are exactly the samples at one value of another column (e.g. no osmolyte
-    <-> 300 mOsm), else None (not applicable). {col: {n, total, suggest, why}}"""
+    <-> 300 mOsm); 0 for a numeric concentration / dose column; else None (not applicable). {col: {n, total, suggest, why}}"""
     roles = roles or infer_roles(records)
     cols = [c for c, i in roles.items() if i["role"] in _GROUP_ROLES]
     out = {}
@@ -2293,6 +2293,9 @@ def suggest_blanks(records, roles=None) -> dict:
             for v in group_order(records, o, roles) if o != c else ():
                 if {i for i, r in enumerate(records) if rget(r, o) == v} == blank:
                     info.update(suggest="none", why=f"blank exactly where {o} = {v}")
+        if info["suggest"] is None and re.search(r"(?i)conc|dose", c) \
+                and _to_floats([rget(r, c) for r in records if rget(r, c) is not None]):
+            info.update(suggest=0, why="a blank concentration usually means none was added")
         out[c] = info
     return out
 
@@ -2387,13 +2390,17 @@ def _trim_cross(recs, a, b, refs=None) -> list:
     return ids
 
 
-def scope_comparison(records, cols, roles=None, *, design=None, keep_control=True) -> dict:
+def scope_comparison(records, cols, roles=None, *, design=None, keep_control=True,
+                     trim=True) -> dict:
     """The samples relevant to a comparison across `cols` (one column, or two crossed):
     1. samples with a value in every compared column;
     2. every other varying condition column held at its control (else at its most common value that
        leaves something to compare). When the control samples have their own value there (dmso is
        always dose 0) they are kept and only the other samples are held;
     3. for a cross, only levels that have a counterpart (+ the double control, keep_control=True).
+       trim=False (user's request) keeps every level, for partial designs.
+    A column that is constant within every group but would cost whole groups if held (450 mOsm only
+    in the sucrose arm) is not held: it is listed in `differs` and in the title.
     A finer version of a compared column (osmolyte, when comparing osmolarity) can't be held: it is
     listed in `pools`. Time columns are never held. Returns {cols, records, n, total, held, pools,
     refs}; records keep their metadata order."""
@@ -2402,13 +2409,13 @@ def scope_comparison(records, cols, roles=None, *, design=None, keep_control=Tru
     refs, det, cols = design["refs"], design["determines"], tuple(cols)
 
     def finish(recs):
-        if len(cols) == 2:
+        if len(cols) == 2 and trim:
             ids = _trim_cross(recs, *cols, refs if keep_control else None)
             recs = [r for r in recs if id(r) in ids] if ids else []
         return recs if recs and all(len(_levels(recs, c)) > 1 for c in cols) else []
 
     recs = [r for r in records if all(rget(r, c) is not None for c in cols)]
-    held, pools = {}, []
+    held, pools, differs = {}, [], []
     for c in design["use"]:
         if c in cols or any((k, c) in det for k in cols) or len(_levels(recs, c)) < 2:
             continue
@@ -2419,6 +2426,12 @@ def scope_comparison(records, cols, roles=None, *, design=None, keep_control=Tru
         rest = [r for r in recs if not any(r is x for x in ctrl)]
         own = bool(ctrl and rest) and not (_levels(ctrl, c) & _levels(rest, c))
         pool = rest if own else recs
+        by_group = {}
+        for r in recs:
+            by_group.setdefault(tuple(rget(r, k) for k in cols), set()).add(rget(r, c))
+        if not own and all(len(v) == 1 for v in by_group.values()):
+            differs.append(c)
+            continue
         vals = [rget(r, c) for r in pool]
         order = [refs[c]] if c in refs and refs[c] in vals else []
         order += sorted((v for v in dict.fromkeys(vals) if v not in order),
@@ -2441,6 +2454,7 @@ def scope_comparison(records, cols, roles=None, *, design=None, keep_control=Tru
     return {"cols": cols, "records": recs, "n": len(recs), "total": len(records),
             "pool_refs": {c: refs[c] for c in pools if c in refs},
             "groups": {k: len(g) for k, g in groups.items()}, "held": held, "pools": pools,
+            "differs": [c for c in differs if len(_levels(recs, c)) > 1],
             "refs": {c: refs[c] for c in cols if c in refs and refs[c] in _levels(recs, c)}}
 
 
@@ -2453,6 +2467,8 @@ def scope_note(scope, roles=None) -> str:
             != "boolean" else value_label(c, v, roles) for c, v in scope["held"].items()))
     if scope["pools"]:
         parts.append("pools different " + ", ".join(col_label(c) for c in scope["pools"]))
+    if scope["differs"]:
+        parts.append("groups also differ in " + ", ".join(col_label(c) for c in scope["differs"]))
     return "; ".join(parts)
 
 
@@ -2853,7 +2869,8 @@ _scipy_warned = False
 def suggest_references(records, roles=None, cols=None) -> dict:
     """A GUESS at the reference (control) value of each grouping column, for the user to confirm
     into the driver's REFERENCES — never applied automatically. boolean → the falsey value;
-    ordered → the lowest value (e.g. dose 0); categorical → a value named like a control (dmso,
+    ordered → the lowest value (e.g. dose 0); an osmolarity column → its
+    one iso-osmotic value (280-320); categorical → a value named like a control (dmso,
     control, ctrl, vehicle, untreated, mock, wt, …), else None (ask the user)."""
     roles = roles or infer_roles(records)
     cols = cols if cols is not None else [c for c, i in roles.items()
@@ -2864,7 +2881,11 @@ def suggest_references(records, roles=None, cols=None) -> dict:
         vals = group_order(records, c, roles)
         if len(vals) < 2:
             continue
-        if info["role"] in ("boolean", "ordered"):
+        iso = [v for v in vals if (f := _to_floats([v])) and 280 <= f[0] <= 320] \
+            if re.search(r"(?i)osmol|mosm", c) else []
+        if len(iso) == 1:                        # osmolarity: the iso-osmotic level, not the lowest
+            out[c] = iso[0]
+        elif info["role"] in ("boolean", "ordered"):
             out[c] = vals[0]
         else:
             out[c] = next((v for v in vals if _CONTROL_HINT.search(str(v))), None)
@@ -4326,7 +4347,8 @@ def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, r
       - per chosen comparison, the box plot(s), at most `max_samples` samples each.
     Aux deck (<exp>_aux), per property and chosen comparison: replicate summaries, decile shifts,
     ridges, timecourses (with a time column); then the property-vs-property scatters.
-    `comparisons`: the user's picks, a list of column names and (col, col) crosses. None are drawn
+    `comparisons`: the user's picks, a list of column names and (col, col) crosses, or {"cols": (col, col), "trim": False} to keep levels without a
+    counterpart. None are drawn
     by default: the candidates are in 'suggested' for render_plan to list.
     `main_extra`: aux types (AUX_KINDS) the user asked to have in the main deck.
     breakouts=True adds plot_grouped's per-group figures (their own deck, on request).
@@ -4344,7 +4366,10 @@ def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, r
                   f"(role {roles.get(gc, {}).get('role', 'absent')}) — ignored")
             continue
         refs[gc] = _match_value(records, gc, v)     # raises if the value isn't present
-    picks = [(c,) if isinstance(c, str) else tuple(c) for c in (comparisons or [])]
+    untrimmed = {tuple(c["cols"]) for c in (comparisons or [])
+                 if isinstance(c, dict) and not c.get("trim", True)}
+    picks = [(c,) if isinstance(c, str) else tuple(c["cols"] if isinstance(c, dict) else c)
+             for c in (comparisons or [])]
     for p in [p for p in picks if any(c not in group_cols for c in p)]:
         print(f"  WARNING: build_plan: comparison {' × '.join(p)} skipped — not all grouping columns "
               f"of the {datatype} data ({group_cols})")
@@ -4352,7 +4377,7 @@ def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, r
     design = design_columns(records, roles, references=refs, prefer={c for p in picks for c in p})
     scopes = []
     for p in picks:
-        s = scope_comparison(records, p, roles, design=design)
+        s = scope_comparison(records, p, roles, design=design, trim=p not in untrimmed)
         if s["n"]:
             scopes.append(s)
         else:
@@ -4367,7 +4392,7 @@ def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, r
         cols = tuple(kw.pop("cols"))
         extra_kw[frozenset(cols)] = kw
         if frozenset(cols) not in {frozenset(g["cols"]) for g in grids}:
-            s = scope_comparison(records, cols, roles, design=design, keep_control=False)
+            s = scope_comparison(records, cols, roles, design=design, trim=False)
             grids.append(dict(s, shape=tuple(len(_levels(s["records"], c)) for c in cols),
                               filled=len(s["groups"]), repeats={}))
     h_stats = {frozenset(k): v for k, v in (heatmap_stats_for or {}).items()}
@@ -4400,10 +4425,9 @@ def build_plan(records, datatype, *, roles=None, props=None, comparisons=None, r
                 recs, why = s["records"], (f"{effect}: % change vs {refs[effect]}"
                                            + (f" within each {outer}" if outer else ""))
                 at_ref = [r for r in recs if rget(r, effect) == refs[effect]]
-                if outer and len(_levels(at_ref, outer)) == 1 and not _levels(at_ref, outer) & _levels(
-                        [r for r in recs if rget(r, effect) != refs[effect]], outer):
-                    # the control has its own level of the other column (dmso only at dose 0): no
-                    # control within each level, so every condition is compared with that one
+                if outer and len(_levels(at_ref, outer)) == 1:
+                    # the control exists at one level of the other column only (dmso at dose 0, or
+                    # at 300 mOsm): every condition is compared with that one
                     joined = " × ".join(col_label(c) for c in s["cols"])
                     recs = [dict(r, meta={**r["meta"], joined: " | ".join(
                         value_label(c, rget(r, c), roles) for c in s["cols"])}) for r in recs]
