@@ -4,7 +4,8 @@ the notes to Claude. Needs only python-pptx (the env that runs the plotting driv
 the same on macOS and Windows.
 
   python review_deck.py serve <analysis dir | deck.pptx> [--driver plot_experiment.py]
-      serve the viewer on 127.0.0.1 and open it in the browser; runs until stopped
+      serve the viewer on 127.0.0.1 and open it in the browser; runs until stopped, or until its
+      last tab has been closed for --close-after minutes (default 10)
   python review_deck.py wait <same path>
       block until the user clicks "Send to Claude", print the notes, exit. Run it in the background:
       its exit is what wakes the Claude session. Exits with code 3 if the viewer is closed.
@@ -15,7 +16,8 @@ the same on macOS and Windows.
 
 Notes live in <dir name>_review.json beside the decks. A note is keyed by its deck and figure file
 name (python-pptx stores the PNG's name in the picture's alt text), never by slide number, so it
-stays with its figure when slides are added, dropped or reordered. The decks are only ever read.
+stays with its figure when slides are added, dropped or reordered. The same file remembers the deck
+and slide that were open, so a reopened viewer resumes there. The decks are only ever read.
 """
 import argparse
 import contextlib
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import tempfile
 import threading
@@ -38,6 +41,9 @@ HERE = Path(__file__).resolve().parent
 DECK_ORDER = ("_figures", "_aux", "_breakouts", "_props_vs_time", "_dry", "_qc")
 ACTIONS = ("change", "delete")       # a slide without a note is kept as it is
 OPEN = ("sent", "working")          # sent = not picked up yet, working = printed for Claude
+CLOSE_AFTER_MIN = 10
+ABANDONED_S = 12 * 3600         # no word from any tab for this long: the browser crashed
+PLACE_EVERY_S = 30              # how often a changed place is written to the (synced) notes file
 ALIVE_S = 6                         # a heartbeat older than this means the process is gone
 # This viewer's own ports: one per analysis dir open at the same time. Kept clear of the other local
 # apps used beside it: 8765 AnkiConnect, 8766 obsidian-to-anki review, 8780 agentic-literature-explorer
@@ -262,6 +268,62 @@ class Decks:
 # ---------------------------------------------------------------------------
 # The server
 # ---------------------------------------------------------------------------
+class Presence:
+    """Which tabs are open, and where the user is in the decks.
+
+    A tab counts as open from its first request until it says it is closing. Silence is not closing:
+    browsers slow down, freeze and unload background tabs. Idle time is counted in ticks of the
+    server's loop, not by the clock, so a sleeping computer adds none."""
+
+    def __init__(self, review, close_after_s):
+        self.review, self.close_after = review, close_after_s
+        self.lock = threading.Lock()
+        self.tabs, self.closed = set(), {}      # closed: {tab: when it said so, by its own clock}
+        self.ever = False
+        self.idle = self.silent = 0
+        self.place = self.saved = review.read().get("place")
+
+    def seen(self, tab, at) -> None:
+        with self.lock:
+            self.silent = 0
+            if tab and at > self.closed.get(tab, 0):    # else sent before the tab closed
+                self.tabs.add(tab)
+                self.ever, self.idle = True, 0
+
+    def close(self, tab, at) -> None:
+        with self.lock:
+            self.silent = 0
+            self.closed[tab] = at
+            self.tabs.discard(tab)
+
+    def move(self, place) -> None:
+        if not isinstance(place, dict):
+            return
+        n = place.get("n")
+        with self.lock:
+            self.place = {**{k: str(place[k]) for k in ("deck", "key", "shared") if place.get(k)},
+                          **({"n": n} if isinstance(n, int) else {})}
+
+    def save(self) -> None:
+        with self.lock:
+            place = self.place
+        if place == self.saved:
+            return
+        with contextlib.suppress(OSError):              # retried at the next save
+            with self.review.edit() as data:
+                data["place"] = place
+            self.saved = place
+
+    def tick(self) -> str:
+        """Call once a second; returns why the viewer should close, or ''."""
+        with self.lock:
+            self.silent += 1
+            self.idle = self.idle + 1 if self.ever and not self.tabs else 0
+            if self.idle >= self.close_after:
+                return "its browser tab was closed"
+            return "no browser tab has used it for hours" if self.silent >= ABANDONED_S else ""
+
+
 def save_draft(review, decks, body) -> None:
     """Create, update or (when emptied) remove the draft note of one slide, or of a whole deck
     (key None). A slide has at most one draft; sent notes are never edited."""
@@ -297,7 +359,7 @@ def send_drafts(review) -> int:
         return len(drafts)
 
 
-def make_handler(review, decks, token):
+def make_handler(review, decks, token, presence):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -339,13 +401,15 @@ def make_handler(review, decks, token):
                     return self.reply(404)
                 return self.reply(200, found[1], found[0], "private, max-age=86400, immutable")
             if url.path == "/api/state":
+                with contextlib.suppress(ValueError):
+                    presence.seen(query.get("tab", [""])[0], float(query.get("at", ["0"])[0]))
                 state = {"title": review.dir.name, "listening": review.alive("wait"),
                          "decks": [{k: d[k] for k in ("name", "slides", "width_pt", "error", "mtime")}
                                    for d in decks.load()],
                          "notes": review.read()["notes"]}
                 rev = hashlib.sha1(json.dumps(state, sort_keys=True).encode("utf-8")).hexdigest()
                 same = query.get("rev", [""])[0] == rev
-                return self.reply(200, {"same": True} if same else {**state, "rev": rev})
+                return self.reply(200, {"same": True} if same else {**state, "rev": rev, "place": presence.place})
             self.reply(404)
 
         def do_POST(self):
@@ -360,6 +424,15 @@ def make_handler(review, decks, token):
             try:
                 if url.path == "/api/note":
                     save_draft(review, decks, json.loads(raw))
+                    return self.reply(200, {"ok": True})
+                if url.path == "/api/place":
+                    presence.move(json.loads(raw))
+                    return self.reply(200, {"ok": True})
+                if url.path == "/api/close":
+                    body = json.loads(raw)
+                    presence.move(body.get("place"))
+                    presence.close(str(body["tab"]), float(body["at"]))
+                    presence.save()
                     return self.reply(200, {"ok": True})
                 if url.path == "/api/send":
                     return self.reply(200, {"sent": send_drafts(review)})
@@ -377,6 +450,10 @@ class Server(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second server take a port that is already in use
     allow_reuse_address = os.name != "nt"
 
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):      # a tab that closed mid-request
+            super().handle_error(request, client_address)
+
 
 def bind(handler, port=None) -> Server:
     """A server on `port`, or on the first free one of PORTS (any free port if all are taken)."""
@@ -388,7 +465,7 @@ def bind(handler, port=None) -> Server:
     sys.exit(f"port {port} is not available ({error}); leave --port out to use a free one")
 
 
-def serve(review, driver=None, port=None, browser=True) -> None:
+def serve(review, driver=None, port=None, browser=True, close_after=CLOSE_AFTER_MIN) -> None:
     address = review.side("url")
     if review.alive("serve") and address.exists():
         url = address.read_text(encoding="utf-8")
@@ -406,16 +483,31 @@ def serve(review, driver=None, port=None, browser=True) -> None:
             data["driver"] = str(driver)
     token = secrets.token_urlsafe(18)
     decks = Decks(review)
-    server = bind(make_handler(review, decks, token), port)
+    presence = Presence(review, close_after * 60)
+    server = bind(make_handler(review, decks, token, presence), port)
     url = f"http://127.0.0.1:{server.server_address[1]}/?t={token}"
     address.touch(mode=0o600)
     address.write_text(url, encoding="utf-8")
     review.beat("serve")
 
     def heartbeat():
+        ticks = 0
         while True:
             review.beat("serve")
+            why = presence.tick()
+            if why:
+                print(f"The viewer closed itself: {why}. The notes are saved in {review.file}; run "
+                      f"serve again to resume.", flush=True)
+                server.shutdown()
+                return
+            ticks += 1
+            if ticks % PLACE_EVERY_S == 0:
+                presence.save()
             time.sleep(1)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)         # stopped as a background task: clean up as well
     threading.Thread(target=heartbeat, daemon=True).start()
     print(f"Slide viewer: {url}\nNotes file:   {review.file}\nDecks:        "
           + ", ".join(p.name for p in review.decks()), flush=True)
@@ -426,6 +518,7 @@ def serve(review, driver=None, port=None, browser=True) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        presence.save()
         for name in ("serve", "url"):
             with contextlib.suppress(OSError):
                 review.side(name).unlink()
@@ -486,8 +579,8 @@ def wait(review) -> int:
         # several misses in a row, so waking from sleep doesn't look like a closed viewer
         missed = 0 if review.alive("serve") else missed + 1
         if missed > 15:
-            print("The slide viewer is not running, so no notes can arrive. Any drafts are saved in "
-                  f"{review.file}")
+            print("The slide viewer is not running (its tab was closed, or it was stopped), so no notes "
+                  f"can arrive. Any drafts are saved in {review.file}")
             return 3
         time.sleep(1)
 
@@ -528,6 +621,8 @@ def main() -> int:
     cmds["serve"].add_argument("--driver", help="the plotting driver that builds these decks")
     cmds["serve"].add_argument("--port", type=int, default=None,
                                help=f"default: the first free port of {PORTS[0]}-{PORTS[-1]}")
+    cmds["serve"].add_argument("--close-after", type=float, default=CLOSE_AFTER_MIN, metavar="MIN",
+                               help="close this long after the last tab is closed (default: %(default)s)")
     cmds["serve"].add_argument("--no-browser", action="store_true")
     cmds["reply"].add_argument("note_ids", nargs="+", metavar="note_id")
     cmds["reply"].add_argument("--status", choices=("done", "question"), required=True)
@@ -539,7 +634,7 @@ def main() -> int:
             import pptx  # noqa: F401
         except ImportError:
             sys.exit("python-pptx is missing: run this with the env that runs the plotting drivers")
-        serve(review, a.driver, a.port, not a.no_browser)
+        serve(review, a.driver, a.port, not a.no_browser, a.close_after)
         return 0
     if a.cmd == "wait":
         return wait(review)

@@ -1,6 +1,6 @@
 {
   "name": "biophys-plotting",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Automated plotting of compiled FXM/SMR/Coulter biophysics experiments — inspects an experiment's annotation schema and generates ridge/box/timecourse/scatter figures. Includes a local viewer to review the slides and send notes back to Claude.",
   "author": {
     "name": "tru489"

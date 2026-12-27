@@ -32,6 +32,9 @@ without a note are kept as they are. Claude edits the driver, re-runs it and ans
 shows the rebuilt slides. Ask Claude to "review the slides" for an analysis dir. Notes are saved in
 `<analysis dir name>_review.json` beside the decks. Nothing leaves the computer except the notes sent to Claude.
 
+The viewer closes itself 10 minutes after its last tab is closed. Ask Claude to review the slides
+again to reopen it on the same slide, with every note and draft.
+
 The viewer uses the first free port from 8770 to 8779, so several decks can be open at once. That
 range is clear of AnkiConnect (8765), the obsidian-to-anki review page (8766) and
 agentic-literature-explorer (8780; 8790 and 5173 for its development tools).

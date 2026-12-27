@@ -27,10 +27,14 @@ python "<...>/review_deck.py" serve "<dir>" --driver "<driver.py>"
 python "<...>/review_deck.py" wait "<dir>"
 ```
 
-- `serve` opens the browser and runs until stopped. Read its output for the address and give it to
+- `serve` opens the browser and runs until stopped, or until its last tab has been closed for 10
+  minutes. Read its output for the address and give it to
   the user. If a viewer is already running for that dir, it prints that address and exits.
 - `wait` exits when the user clicks **Send to Claude**, and that wakes you. Its output is the notes.
-  End your turn after starting it; don't poll. Exit code 3 means the viewer was closed.
+  End your turn after starting it; don't poll. Exit code 3 means the viewer is closed.
+- When the user closes the tab, both commands end and each wakes you. That is normal: say once, in a
+  line, that the viewer closed and the notes are saved. Don't reopen it unasked. Running the same two
+  commands later resumes at the same deck and slide, with all notes and drafts.
 
 If the user says "apply my slide review" and nothing is waiting, run `show "<dir>"`: it prints every
 note sent and not answered yet, including those from an earlier session.
@@ -81,7 +85,8 @@ slides at once, which arrives as one note per slide; `reply "<dir>" n3 n5 n6 ...
 failed. The viewer reloads the decks by itself.
 
 Update `*_analysis_notes.md` to match the driver (dropped figures, custom figures, changed settings).
-Then start `wait` again in the background for the next round, and tell the user it's ready.
+Then start `wait` again in the background for the next round, and tell the user it's ready. If the
+viewer closed meanwhile, the replies are saved: say so and offer to reopen it.
 
 ## 4. Finish
 When the user is done, stop the `serve` and `wait` tasks you started. `<dir name>_review.json` stays

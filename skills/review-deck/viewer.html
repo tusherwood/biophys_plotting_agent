@@ -86,6 +86,7 @@ textarea { width: 100%; min-height: 130px; resize: vertical; padding: 8px; borde
     <h2 id="slideTitle"></h2>
     <div class="file" id="slideFile"></div>
     <p class="warn" id="partial" hidden>This slide has shapes the viewer can't draw. Check it in PowerPoint.</p>
+    <p class="hint" id="sharedLeft" style="margin-bottom:8px" hidden>You have a shared comment that isn't added yet. Select the slides it's for.</p>
     <div class="actions">
       <button data-action="change" class="change" title="C">Change</button>
       <button data-action="delete" class="delete" title="D">Delete</button>
@@ -110,6 +111,9 @@ const mac = /Mac/.test(navigator.platform);
 const LABEL = { sent: "Sent", working: "Claude is working on it", done: "Done", question: "Claude has a question" };
 let state = null, deckName = null, slideKey = null, drawn = "", timer = null, scrollLock = 0;
 const local = new Map();      // drafts edited here and not saved yet: id -> {deck, key, action, text}
+// this tab's name for the server; survives a refresh and the browser unloading the tab
+const tab = sessionStorage.reviewTab ||= Math.random().toString(36).slice(2);
+let placeTimer = null, placeSent = "";
 let saving = Promise.resolve();
 let picked = new Set(), anchor = null;      // thumbnails selected together (Shift / Ctrl / Cmd-click)
 
@@ -126,6 +130,16 @@ async function api(path, body) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || (r.status === 403 ? "This tab is from an earlier viewer. Open the new address Claude gave you." : "Request failed (" + r.status + ")"));
   return data;
+}
+
+// --- the place to resume at: deck, slide, and a shared comment not added yet ---
+const place = () => ({ deck: deckName, key: slideKey, n: slide()?.n, shared: $("multiText").value });
+function moved() {
+  clearTimeout(placeTimer);
+  placeTimer = setTimeout(() => {
+    const now = JSON.stringify(place());
+    if (now !== placeSent) api("/api/place", place()).then(() => { placeSent = now; }, () => {});
+  }, 1000);
 }
 
 // --- notes: every edit is kept in `local` until the server has it ---
@@ -158,7 +172,7 @@ function commentPicked() {
     const now = draft(deckName, k), old = now.text.trim();
     change(deckName, k, { text: old ? old + "\n" + text : text, action: now.action === "delete" ? "delete" : "change" });
   }
-  $("multiText").value = "";
+  $("multiText").value = ""; moved();
   $("multiAdded").textContent = `Added to ${picked.size} slides.`;
   panel();
 }
@@ -283,6 +297,7 @@ function panel() {
   const many = picked.size > 1;
   $("multiPanel").hidden = !many;
   $("slidePanel").hidden = !s || many;
+  $("sharedLeft").hidden = many || !$("multiText").value.trim();
   $("multiTitle").textContent = `${picked.size} slides selected`;
   $("multiAdd").textContent = `Add comment to ${picked.size} slides`;
   $("multiAdd").disabled = !$("multiText").value.trim();
@@ -308,7 +323,7 @@ function panel() {
 function select(key) {
   if (key === slideKey) return;
   if (local.size) flush();
-  slideKey = key; current(); panel();
+  slideKey = key; current(); panel(); moved();
 }
 function current() {
   for (const t of $("thumbs").querySelectorAll(".thumb")) {
@@ -323,11 +338,11 @@ function step(by) {
   const next = list[Math.max(0, Math.min(list.length - 1, i + by))];
   if (next) go(next.key);
 }
-function open(name, key) {
+function open(name, key, n) {
   deckName = name; picked.clear(); anchor = null; tabs(); drawDeck();
   const list = deck()?.slides || [];
   slideKey = null;
-  const start = list.some(s => s.key === key) ? key : list[0]?.key ?? null;
+  const start = list.some(s => s.key === key) ? key : list[Math.min(n || 1, list.length) - 1]?.key ?? null;
   if (start) go(start); else panel();
 }
 
@@ -365,7 +380,7 @@ document.addEventListener("keydown", e => {
   const act = { c: "change", d: "delete", delete: "delete", backspace: "delete" }[e.key.toLowerCase()];
   if (move) { e.preventDefault(); step(move); } else if (act) { e.preventDefault(); setAction(act); }
 });
-$("multiText").addEventListener("input", () => { $("multiAdded").textContent = ""; panel(); });
+$("multiText").addEventListener("input", () => { $("multiAdded").textContent = ""; panel(); moved(); });
 $("multiAdd").onclick = commentPicked;
 $("multiDelete").onclick = deletePicked;
 $("multiClear").onclick = unpick;
@@ -375,17 +390,25 @@ $("send").onclick = async () => {
   try { await flush(); await api("/api/send", {}); await refresh(); } catch (e) { fail("Not sent: " + e.message); }
   marks();
 };
-addEventListener("pagehide", () => { for (const n of local.values()) fetch("/api/note", { method: "POST", keepalive: true,
-  headers: { "X-Review-Token": token }, body: JSON.stringify({ deck: n.deck, key: n.key, action: n.action, text: n.text }) }); });
+addEventListener("pagehide", () => {
+  for (const n of local.values()) fetch("/api/note", { method: "POST", keepalive: true,
+  headers: { "X-Review-Token": token }, body: JSON.stringify({ deck: n.deck, key: n.key, action: n.action, text: n.text }) });
+  fetch("/api/close", { method: "POST", keepalive: true, headers: { "X-Review-Token": token },
+    body: JSON.stringify({ tab, at: Date.now(), place: state && deckName ? place() : null }) });
+});
 
 async function refresh() {
-  const next = await api("/api/state?rev=" + (state?.rev || ""));
+  const next = await api(`/api/state?rev=${state?.rev || ""}&tab=${tab}&at=${Date.now()}`);
   if (next.same) return;
   const first = !state;
   state = next;
   document.title = state.title + " · slide review";
   const content = JSON.stringify(state.decks.map(d => [d.name, d.error, d.slides.map(s => [s.key, s.sha])]));
-  if (first || !deck()) open(state.decks[0]?.name ?? null);
+  if (first) {
+    const at = state.place || {}, known = state.decks.some(d => d.name === at.deck);
+    $("multiText").value = at.shared || "";
+    if (known) open(at.deck, at.key, at.n); else open(state.decks[0]?.name ?? null);
+  } else if (!deck()) open(state.decks[0]?.name ?? null);
   else if (content !== drawn) {       // the decks were rebuilt: stay on the same figure
     const at = $("slides").scrollTop, key = slideKey;
     picked = new Set([...picked].filter(k => deck().slides.some(s => s.key === k)));
