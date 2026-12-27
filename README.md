@@ -23,6 +23,19 @@ You then fine-tune the generated driver in normal Claude Code. To analyze a new 
 way as a past one, point Claude at the past analysis dir ("plot this like `<past exp>`") — it reads
 that analysis's notes and recapitulates the analysis, flagging any schema differences.
 
+## Review the slides
+
+A second skill, **`review-deck`**, opens the decks in a local browser viewer (macOS and Windows):
+scroll through the slides, write a note beside the ones to change, mark the ones to delete
+(Shift- or Ctrl/Cmd-click thumbnails to comment on or delete several at once), then click **Send to Claude**. Slides
+without a note are kept as they are. Claude edits the driver, re-runs it and answers each note in the viewer, which
+shows the rebuilt slides. Ask Claude to "review the slides" for an analysis dir. Notes are saved in
+`<analysis dir name>_review.json` beside the decks. Nothing leaves the computer except the notes sent to Claude.
+
+The viewer uses the first free port from 8770 to 8779, so several decks can be open at once. That
+range is clear of AnkiConnect (8765), the obsidian-to-anki review page (8766) and
+agentic-literature-explorer (8780; 8790 and 5173 for its development tools).
+
 ## Install
 
 On any machine:
@@ -82,5 +95,9 @@ biophys_plotting_agent/
 │   └── references/
 │       ├── data_schema.md                 # xlsx/csv/metadata schema
 │       └── analysis_notes_template.md     # outline for per-analysis notes
+├── skills/review-deck/
+│   ├── SKILL.md                     # how Claude runs a review and applies the notes
+│   ├── review_deck.py               # local viewer server + wait / show / reply commands
+│   └── viewer.html                  # the page
 └── environment.yaml                 # conda env for running generated drivers
 ```

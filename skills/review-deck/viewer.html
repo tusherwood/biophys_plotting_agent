@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slide review</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: light-dark(#e9ebee, #1b1d20); --panel: light-dark(#fff, #25282c); --ink: light-dark(#1d2126, #e6e8ea);
+  --dim: light-dark(#5d6672, #9aa3ad); --line: light-dark(#d3d8de, #3a3f45); --accent: light-dark(#1f5fbf, #7fb0ff);
+  --on-accent: light-dark(#fff, #10203a); --change: light-dark(#a85b00, #f0ae55);
+  --delete: light-dark(#b3261e, #ff8f86); }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; display: grid; grid-template: auto 1fr / 190px minmax(0, 1fr) 340px;
+  font: 14px/1.45 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+button, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+button:disabled { cursor: default; opacity: .5; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 8px 14px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+#tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; padding: 2px; }
+#tabs button { white-space: nowrap; border-color: transparent; }
+#tabs button[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+#listen { color: var(--dim); font-size: 12px; max-width: 260px; text-align: right; }
+#send { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; white-space: nowrap; }
+#thumbs, #slides, aside { overflow-y: auto; min-height: 0; }
+#thumbs { padding: 8px; border-right: 1px solid var(--line); background: var(--panel); }
+#thumbs h2 { font-size: 12px; margin: 12px 2px 4px; color: var(--dim); }
+.thumb { display: grid; grid-template-columns: 24px 1fr; gap: 4px; width: 100%; padding: 4px; border: 0; background: none; text-align: right; }
+.thumb .slide { border: 2px solid var(--line); pointer-events: none; }
+.thumb[aria-current=true] .slide { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.thumb { user-select: none; border-radius: 6px; } .thumb.picked { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.num { font-size: 12px; color: var(--dim); }
+.mark { display: block; font-weight: 700; }
+.change { color: var(--change); } .delete { color: var(--delete); }
+#slides { padding: 16px 20px 40vh; }
+#slides figure { margin: 0 auto 22px; max-width: calc((100vh - 120px) * 16 / 9); }
+#slides figure .slide { border: 1px solid var(--line); }
+#slides figure.current .slide { outline: 2px solid var(--accent); outline-offset: 2px; }
+#slides figure.deleted .slide, .thumb.deleted .slide { opacity: .35; }
+figcaption { display: flex; gap: 10px; color: var(--dim); font-size: 12px; margin-top: 5px; overflow-wrap: anywhere; }
+.slide { position: relative; aspect-ratio: 16 / 9; background: #fff; color: #111; container-type: inline-size; overflow: hidden; text-align: left; }
+.slide > * { position: absolute; }
+.slide img { width: 100%; height: 100%; display: block; }
+.slide .text { white-space: pre-wrap; line-height: 1.2; }
+.slide table { border-collapse: collapse; table-layout: fixed; line-height: 1.15; }
+.slide td, .slide th { border: 1px solid #cfd6de; padding: .2em .5em; text-align: left; overflow-wrap: anywhere; font-weight: 400; }
+.slide th { background: #4472c4; color: #fff; font-weight: 700; }
+aside { padding: 14px; border-left: 1px solid var(--line); background: var(--panel); }
+aside h2 { font-size: 15px; margin: 0; } aside section + section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 14px; }
+.file { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; margin: 2px 0 10px; }
+.actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px; }
+.actions button[aria-pressed=true] { border-color: currentColor; font-weight: 700; box-shadow: inset 0 0 0 1px currentColor; }
+textarea { width: 100%; min-height: 130px; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.hint { color: var(--dim); font-size: 12px; margin: 4px 0 0; }
+.note { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin-top: 12px; overflow-wrap: anywhere; }
+.note p { margin: 2px 0; white-space: pre-wrap; } .note .answer { color: var(--accent); }
+.warn { color: var(--change); } .empty { padding: 40px; text-align: center; color: var(--dim); }
+#error { grid-column: 1 / -1; position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+  background: var(--delete); color: light-dark(#fff, #300); padding: 8px 14px; border-radius: 6px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div id="tabs" role="tablist" aria-label="Decks"></div>
+  <span id="listen" role="status"></span>
+  <button id="send" disabled>Send to Claude</button>
+</header>
+<nav id="thumbs" aria-label="Slides"></nav>
+<main id="slides" tabindex="-1"></main>
+<aside>
+  <section id="multiPanel" hidden>
+    <h2 id="multiTitle"></h2>
+    <p class="hint" style="margin-bottom:8px">A comment is added to each slide, below any note it already has.</p>
+    <textarea id="multiText" aria-label="Comment for all selected slides" placeholder="Same comment for every selected slide"></textarea>
+    <button id="multiAdd" style="width:100%; margin:6px 0 14px" disabled></button>
+    <p class="hint" id="multiAdded" role="status" style="margin:-8px 0 14px"></p>
+    <div class="actions">
+      <button id="multiDelete" class="delete" title="D"></button>
+      <button id="multiClear" title="Esc">Clear selection</button>
+    </div>
+  </section>
+  <section id="slidePanel">
+    <h2 id="slideTitle"></h2>
+    <div class="file" id="slideFile"></div>
+    <p class="warn" id="partial" hidden>This slide has shapes the viewer can't draw. Check it in PowerPoint.</p>
+    <div class="actions">
+      <button data-action="change" class="change" title="C">Change</button>
+      <button data-action="delete" class="delete" title="D">Delete</button>
+    </div>
+    <textarea id="slideText" aria-label="Note for this slide" placeholder="What should change on this slide?"></textarea>
+    <p class="hint" id="keysHint"></p>
+    <div id="slideHistory"></div>
+  </section>
+  <section>
+    <h2>Whole deck</h2>
+    <p class="hint" style="margin-bottom:8px">New plots, reordering, or anything that isn't about one slide.</p>
+    <textarea id="deckText" aria-label="Note for the whole deck" placeholder="e.g. add a plot of density against time for the wnk463 samples"></textarea>
+    <div id="deckHistory"></div>
+  </section>
+</aside>
+<div id="error" role="alert" hidden></div>
+<script>
+"use strict";
+const token = new URLSearchParams(location.search).get("t") || "";
+const $ = id => document.getElementById(id);
+const mac = /Mac/.test(navigator.platform);
+const LABEL = { sent: "Sent", working: "Claude is working on it", done: "Done", question: "Claude has a question" };
+let state = null, deckName = null, slideKey = null, drawn = "", timer = null, scrollLock = 0;
+const local = new Map();      // drafts edited here and not saved yet: id -> {deck, key, action, text}
+let saving = Promise.resolve();
+let picked = new Set(), anchor = null;      // thumbnails selected together (Shift / Ctrl / Cmd-click)
+
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const deck = () => state.decks.find(d => d.name === deckName);
+const slide = () => deck()?.slides.find(s => s.key === slideKey);
+const idOf = (d, k) => JSON.stringify([d, k]);
+const draft = (d, k) => local.get(idOf(d, k)) || state.notes.find(n => n.status === "draft" && n.deck === d && n.key === k)
+  || { deck: d, key: k, action: null, text: "" };
+
+function fail(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Review-Token": token }, body: body && JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || (r.status === 403 ? "This tab is from an earlier viewer. Open the new address Claude gave you." : "Request failed (" + r.status + ")"));
+  return data;
+}
+
+// --- notes: every edit is kept in `local` until the server has it ---
+function change(d, k, patch) {
+  local.set(idOf(d, k), { ...draft(d, k), ...patch, deck: d, key: k });
+  clearTimeout(timer); timer = setTimeout(flush, 400);
+  marks();
+}
+function flush() {
+  clearTimeout(timer);
+  saving = saving.then(async () => {
+    for (const [id, n] of [...local]) {
+      await api("/api/note", { deck: n.deck, key: n.key, action: n.action, text: n.text });
+      if (local.get(id) === n) {      // not edited again meanwhile
+        const rest = state.notes.filter(x => !(x.status === "draft" && x.deck === n.deck && x.key === n.key));
+        if (n.text.trim() || n.action) rest.push({ ...n, status: "draft" });
+        state.notes = rest; local.delete(id);
+      }
+    }
+    fail("");
+  }).catch(e => { fail("Not saved: " + e.message); timer = setTimeout(flush, 3000); throw e; });
+  const result = saving; saving = saving.catch(() => {});
+  result.catch(() => {});
+  return result;
+}
+function commentPicked() {
+  const text = $("multiText").value.trim();
+  if (!text || picked.size < 2) return;
+  for (const k of picked) {
+    const now = draft(deckName, k), old = now.text.trim();
+    change(deckName, k, { text: old ? old + "\n" + text : text, action: now.action === "delete" ? "delete" : "change" });
+  }
+  $("multiText").value = "";
+  $("multiAdded").textContent = `Added to ${picked.size} slides.`;
+  panel();
+}
+function deletePicked() {
+  const undo = [...picked].every(k => draft(deckName, k).action === "delete");
+  for (const k of picked) {
+    const now = draft(deckName, k);
+    if (undo) change(deckName, k, { action: now.text.trim() ? "change" : null });
+    else if (now.action !== "delete") change(deckName, k, { action: "delete" });
+  }
+  panel();
+}
+function pick(e, key) {
+  const keys = deck().slides.map(s => s.key);
+  if (e.shiftKey) {
+    const [a, b] = [keys.indexOf(anchor ?? slideKey), keys.indexOf(key)].sort((x, y) => x - y);
+    if (!(e.ctrlKey || e.metaKey)) picked.clear();
+    keys.slice(Math.max(a, 0), b + 1).forEach(k => picked.add(k));
+  } else if (e.ctrlKey || e.metaKey) {
+    if (!picked.size && slideKey) picked.add(slideKey);
+    if (picked.has(key)) picked.delete(key); else picked.add(key);
+    anchor = key;
+  } else return go(key);
+  $("multiAdded").textContent = "";
+  if (picked.size === 1) { const [only] = picked; return go(only); }
+  marks(); panel();
+}
+function unpick() { picked.clear(); anchor = null; marks(); panel(); }
+function setAction(action) {
+  if (picked.size > 1) { if (action === "delete") deletePicked(); return; }
+  if (!slide()) return;
+  const now = draft(deckName, slideKey);
+  change(deckName, slideKey, { action: now.action === action ? (now.text.trim() ? "change" : null) : action });
+  panel();
+  if (action === "change" && draft(deckName, slideKey).action === "change") $("slideText").focus();
+}
+
+// --- drawing ---
+function drawSlide(s, widthPt) {
+  const box = el("div", { className: "slide" });
+  for (const sh of s.shapes) {
+    let e;
+    if (sh.kind === "image") e = el("img", { src: `/img/${sh.sha}?t=${encodeURIComponent(token)}`, alt: sh.alt, loading: "lazy", decoding: "async" });
+    else if (sh.kind === "table") {
+      e = el("table", {}, el("colgroup", {}, ...sh.cols.map(w => { const c = el("col"); c.style.width = w * 100 + "%"; return c; })),
+        ...sh.rows.map((r, i) => el("tr", {}, ...r.map(t => el(i ? "td" : "th", { textContent: t })))));
+    } else { e = el("div", { className: "text", textContent: sh.text }); if (sh.bold) e.style.fontWeight = 700; }
+    e.style.left = sh.x * 100 + "%"; e.style.top = sh.y * 100 + "%"; e.style.width = sh.w * 100 + "%";
+    if (sh.kind === "image") e.style.height = sh.h * 100 + "%"; else e.style.fontSize = sh.pt / widthPt * 100 + "cqw";
+    box.append(e);
+  }
+  return box;
+}
+function tabs() {
+  // the experiment name every deck repeats: the folder's, else what the readable decks share
+  const names = state.decks.filter(d => !d.error).map(d => d.name);
+  let prefix = state.title + "_";
+  if (names.length > 1 && !names.some(n => n.startsWith(prefix))) {
+    prefix = names.reduce((a, b) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return a.slice(0, i); });
+    prefix = prefix.slice(0, prefix.lastIndexOf("_") + 1);
+  }
+  $("tabs").replaceChildren(...state.decks.map(d => {
+    const b = el("button", { textContent: d.name.replace(/\.pptx$/i, "").replace(prefix, "").replaceAll("_", " "), title: d.name, onclick: () => { flush(); open(d.name); } });
+    b.setAttribute("role", "tab"); b.setAttribute("aria-selected", d.name === deckName); return b;
+  }));
+}
+function drawDeck() {
+  const d = deck(), thumbs = [], big = [];
+  let section = null;
+  if (!d) $("slides").replaceChildren(el("p", { className: "empty", textContent: "No decks found in this folder." }));
+  else if (d.error) $("slides").replaceChildren(el("p", { className: "empty", textContent: `Can't read ${d.name}: ${d.error}` }));
+  for (const s of d?.slides || []) {
+    if (s.section && s.section !== section) thumbs.push(el("h2", { textContent: section = s.section }));
+    const t = el("button", { className: "thumb", title: s.key, onclick: e => { if (!(mac && e.ctrlKey)) pick(e, s.key); },
+      oncontextmenu: e => { if (mac && e.ctrlKey) { e.preventDefault(); pick(e, s.key); } } },   // a Mac sends Ctrl-click as a right-click
+      el("span", { className: "num" }, String(s.n), el("span", { className: "mark" })), drawSlide(s, d.width_pt));
+    t.dataset.key = s.key; thumbs.push(t);
+    const f = el("figure", {}, drawSlide(s, d.width_pt), el("figcaption", {}, el("span", { textContent: s.n }), el("span", { textContent: s.key })));
+    f.dataset.key = s.key; f.onclick = () => { if (picked.size) unpick(); select(s.key); anchor = s.key; }; big.push(f);
+  }
+  $("thumbs").replaceChildren(...thumbs);
+  if (d && !d.error) $("slides").replaceChildren(...big);
+  marks();
+}
+const find = (root, key) => [...$(root).querySelectorAll("[data-key]")].find(e => e.dataset.key === key);
+function marks() {
+  for (const t of $("thumbs").querySelectorAll(".thumb")) {
+    const k = t.dataset.key, action = draft(deckName, k).action;
+    const open = state.notes.filter(n => n.deck === deckName && n.key === k && n.status !== "draft").at(-1);
+    const m = t.querySelector(".mark");
+    m.className = "mark " + (action || "");
+    m.textContent = action ? { change: "✎\uFE0E", delete: "✕" }[action] : open ? { sent: "…", working: "…", done: "●", question: "?" }[open.status] : "";
+    m.title = action || (open ? LABEL[open.status] : "");
+    t.classList.toggle("deleted", action === "delete");
+    t.classList.toggle("picked", picked.size > 1 && picked.has(k));
+    find("slides", k)?.classList.toggle("deleted", action === "delete");
+  }
+  const all = new Map(state.notes.filter(n => n.status === "draft").map(n => [idOf(n.deck, n.key), n]));
+  local.forEach((n, id) => all.set(id, n));
+  const ready = [...all.values()].filter(n => n.text.trim() || (n.action && n.action !== "change")).length;
+  $("send").disabled = !ready;
+  $("send").textContent = ready ? `Send ${ready} ${ready === 1 ? "note" : "notes"} to Claude` : "Send to Claude";
+  const waiting = state.notes.some(n => n.status === "sent"), working = state.notes.some(n => n.status === "working");
+  $("listen").textContent = working ? "Claude is working on your notes" : state.listening ? "Claude is waiting for your notes"
+    : waiting ? "Sent, but Claude isn't listening. Tell it: apply my slide review" : "Claude isn't listening. Notes are saved here.";
+}
+function history(notes, sha) {
+  return notes.map(n => {
+    const box = el("div", { className: "note" }, el("strong", { textContent: LABEL[n.status] || n.status }));
+    if (n.key !== null && n.action) box.append(` (${n.action})`);
+    if (n.orphan) box.append(el("p", { className: "file", textContent: n.key + " (no longer in this deck)" }));
+    if (n.text) box.append(el("p", { textContent: n.text }));
+    if (n.orphan && n.status === "Draft") box.append(el("button", { textContent: "Discard", onclick: () => { change(n.deck, n.key, { text: "", action: null }); flush().then(panel, () => {}); } }));
+    if (n.reply) box.append(el("p", { className: "answer", textContent: "Claude: " + n.reply }));
+    if (sha && n.sha && n.sha !== sha) box.append(el("p", { className: "hint", textContent: "This slide has changed since the note." }));
+    return box;
+  });
+}
+function setText(area, value) { if (area.value !== value) area.value = value; }
+function panel() {
+  const s = slide(), d = deck();
+  const many = picked.size > 1;
+  $("multiPanel").hidden = !many;
+  $("slidePanel").hidden = !s || many;
+  $("multiTitle").textContent = `${picked.size} slides selected`;
+  $("multiAdd").textContent = `Add comment to ${picked.size} slides`;
+  $("multiAdd").disabled = !$("multiText").value.trim();
+  $("multiDelete").textContent = [...picked].every(k => draft(deckName, k).action === "delete") ? "Undo delete" : `Delete ${picked.size}`;
+  const past = state.notes.filter(n => n.status !== "draft" && n.deck === deckName).reverse();
+  if (s) {
+    const n = draft(deckName, slideKey);
+    $("slideTitle").textContent = `Slide ${s.n} of ${d.slides.length}`;
+    $("slideFile").textContent = s.key;
+    $("partial").hidden = !s.partial;
+    setText($("slideText"), n.text);
+    for (const b of document.querySelectorAll("[data-action]")) b.setAttribute("aria-pressed", b.dataset.action === n.action);
+    $("slideHistory").replaceChildren(...history(past.filter(x => x.key === slideKey), s.sha));
+  }
+  setText($("deckText"), d ? draft(deckName, null).text : "");
+  $("deckText").disabled = !d;
+  const keys = new Set(d?.slides.map(x => x.key));
+  // drafts of slides that a re-run removed would otherwise be sent unseen
+  const lost = state.notes.filter(n => n.deck === deckName && n.key !== null && !keys.has(n.key));
+  $("deckHistory").replaceChildren(...history([...past.filter(x => x.key === null),
+    ...lost.map(n => ({ ...n, orphan: true, status: n.status === "draft" ? "Draft" : n.status }))]));
+}
+function select(key) {
+  if (key === slideKey) return;
+  if (local.size) flush();
+  slideKey = key; current(); panel();
+}
+function current() {
+  for (const t of $("thumbs").querySelectorAll(".thumb")) {
+    const on = t.dataset.key === slideKey; t.setAttribute("aria-current", on);
+    if (on) t.scrollIntoView({ block: "nearest" });
+  }
+  for (const f of $("slides").querySelectorAll("figure")) f.classList.toggle("current", f.dataset.key === slideKey);
+}
+function go(key) { picked.clear(); anchor = key; marks(); if (key === slideKey) panel(); scrollLock = Date.now() + 250; select(key); find("slides", key)?.scrollIntoView({ block: "start" }); $("slides").scrollTop -= 12; }
+function step(by) {
+  const list = deck()?.slides || [], i = list.findIndex(s => s.key === slideKey);
+  const next = list[Math.max(0, Math.min(list.length - 1, i + by))];
+  if (next) go(next.key);
+}
+function open(name, key) {
+  deckName = name; picked.clear(); anchor = null; tabs(); drawDeck();
+  const list = deck()?.slides || [];
+  slideKey = null;
+  const start = list.some(s => s.key === key) ? key : list[0]?.key ?? null;
+  if (start) go(start); else panel();
+}
+
+// a scroll by hand always counts, even right after a jump
+for (const type of ["wheel", "touchmove", "pointerdown"]) $("slides").addEventListener(type, () => { scrollLock = 0; }, { passive: true });
+// the slide nearest the top of the view is the one the notes belong to
+$("slides").addEventListener("scroll", () => {
+  if (Date.now() < scrollLock) return;
+  const top = $("slides").getBoundingClientRect().top + $("slides").clientHeight * 0.3;
+  let best = null, dist = Infinity;
+  for (const f of $("slides").querySelectorAll("figure")) {
+    const r = f.getBoundingClientRect(), gap = r.top > top ? r.top - top : r.bottom < top ? top - r.bottom : 0;
+    if (gap < dist) { dist = gap; best = f; }
+  }
+  if (best) select(best.dataset.key);
+}, { passive: true });
+
+$("slideText").addEventListener("input", e => {
+  const text = e.target.value, was = draft(deckName, slideKey).action;
+  change(deckName, slideKey, { text, action: text.trim() ? (was === "delete" ? "delete" : "change") : (was === "change" ? null : was) });
+  for (const b of document.querySelectorAll("[data-action]")) b.setAttribute("aria-pressed", b.dataset.action === draft(deckName, slideKey).action);
+});
+$("deckText").addEventListener("input", e => change(deckName, null, { text: e.target.value, action: e.target.value.trim() ? "change" : null }));
+document.querySelectorAll("[data-action]").forEach(b => b.onclick = () => setAction(b.dataset.action));
+$("keysHint").textContent = `${mac ? "⌘" : "Ctrl"}+Enter: next slide. Outside the box: ↑ ↓ to move, C / D to mark. ${mac ? "⌘" : "Ctrl"}- or Shift-click thumbnails to select several.`;
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "TEXTAREA") {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (e.target.id === "multiText") commentPicked(); else step(1); }
+    if (e.key === "Escape") { e.target.blur(); $("slides").focus(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "Escape" && picked.size) return unpick();
+  const move = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1 }[e.key];
+  const act = { c: "change", d: "delete", delete: "delete", backspace: "delete" }[e.key.toLowerCase()];
+  if (move) { e.preventDefault(); step(move); } else if (act) { e.preventDefault(); setAction(act); }
+});
+$("multiText").addEventListener("input", () => { $("multiAdded").textContent = ""; panel(); });
+$("multiAdd").onclick = commentPicked;
+$("multiDelete").onclick = deletePicked;
+$("multiClear").onclick = unpick;
+$("send").onclick = async () => {
+  $("send").disabled = true;
+  commentPicked();                  // a shared comment typed but not added yet
+  try { await flush(); await api("/api/send", {}); await refresh(); } catch (e) { fail("Not sent: " + e.message); }
+  marks();
+};
+addEventListener("pagehide", () => { for (const n of local.values()) fetch("/api/note", { method: "POST", keepalive: true,
+  headers: { "X-Review-Token": token }, body: JSON.stringify({ deck: n.deck, key: n.key, action: n.action, text: n.text }) }); });
+
+async function refresh() {
+  const next = await api("/api/state?rev=" + (state?.rev || ""));
+  if (next.same) return;
+  const first = !state;
+  state = next;
+  document.title = state.title + " · slide review";
+  const content = JSON.stringify(state.decks.map(d => [d.name, d.error, d.slides.map(s => [s.key, s.sha])]));
+  if (first || !deck()) open(state.decks[0]?.name ?? null);
+  else if (content !== drawn) {       // the decks were rebuilt: stay on the same figure
+    const at = $("slides").scrollTop, key = slideKey;
+    picked = new Set([...picked].filter(k => deck().slides.some(s => s.key === k)));
+    tabs(); drawDeck();
+    if (slide()) { current(); panel(); scrollLock = Date.now() + 250; $("slides").scrollTop = at; const f = find("slides", key), r = f.getBoundingClientRect(), v = $("slides").getBoundingClientRect(); if (r.bottom < v.top + 40 || r.top > v.bottom - 40) go(key); }
+    else open(deckName);
+  } else { marks(); panel(); }
+  drawn = content;
+}
+let down = false;
+async function poll() {
+  try { await saving; await refresh(); if (down) { down = false; fail(""); } }
+  catch (e) { down = true; fail(e instanceof TypeError ? "The viewer has stopped. Your saved notes are safe; ask Claude to reopen it." : e.message); }
+  setTimeout(poll, 1500);
+}
+poll();
+</script>
+</body>
+</html>

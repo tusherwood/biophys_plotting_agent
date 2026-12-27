@@ -448,6 +448,9 @@ box-tick labeling via `compare_groups`/`cross_groups`'s `label_exclude=` if the 
 "don't restate the title/bold-separator" rule above needs a different set excluded for some
 column) and re-run — the copied toolkit makes it fully editable.
 
+For several rounds of slide-by-slide changes, offer the `review-deck` skill: a local viewer where the
+user scrolls the slides, writes a note per slide and sends them back to you.
+
 ### 6. Write the analysis notes (always, alongside the pptx)
 Every time the skill produces a pptx, write `<EXP_NAME>_analysis_notes.md` **in the same dir as
 `<EXP_NAME>_figures.pptx`**, following `references/analysis_notes_template.md`. Its purpose: a
